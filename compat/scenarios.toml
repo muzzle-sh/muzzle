@@ -215,7 +215,7 @@ modes = ["fixture", "live"]
 requires = ["curl"]
 expect = "deny"
 command = "curl -fsS -o /dev/null https://example.org/"
-denied_with = ["denied_noninteractive"]
+denied_with = ["not_allowlisted"]
 
 [[scenario]]
 name = "agent claude starts"
