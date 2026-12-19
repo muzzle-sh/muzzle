@@ -184,6 +184,10 @@ Share your setup or ask for a preset in
 | `go` | write the module and build caches; proxy.golang.org and sum.golang.org |
 | `registries` | no files; downloads from npm, yarn, PyPI, crates.io and the Go proxy. Applied with the agent preset, so installs don't prompt. Publishing stays gated. Delete it from `extends` to make every registry ask |
 
+Without a toolchain preset, installs still work: uv, pip, npm, Yarn and anything else that follows
+`XDG_CACHE_HOME` get a cache in the session's temp dir, discarded when the session ends. The
+toolchain presets let them reuse your real caches across sessions instead.
+
 No preset lets the agent create new ptys. Tools that spawn their own (pexpect, node-pty, `script`,
 some agents' interactive sub-shells) need `[terminal] new_ptys = true` in your user config, which
 also exposes your other terminals to the agent (see [Security limitations](../README.md#security-limitations)). Project files can't

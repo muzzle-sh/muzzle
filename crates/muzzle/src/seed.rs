@@ -146,13 +146,68 @@ pub fn gh_config(home: &Path, env: &EnvSnapshot, tmp: &Path) -> (String, String)
 /// tool environments run outside the sandbox later, so they stay unwritable. Best effort.
 // @spec CLI-BASE-003
 /// Every per-session tool dir in `{tmp}` with its assignment for the agent: `gh`'s config dir,
-/// then uv's tool dirs. Owned arguments so the session can run it on a worker thread beside the
+/// uv's tool dirs, then zsh's temp-file prefix; and `{tmp}/cache` for the per-session caches
+/// (`cache_env`). Owned arguments so the session can run it on a worker thread beside the
 /// proxy and guard start (pre-spawn setup, CLI-PERF-002).
-// @spec CLI-BASE-002, CLI-BASE-003
+// @spec CLI-BASE-002, CLI-BASE-003, CLI-BASE-004, CLI-BASE-005
 pub fn tool_dirs(home: PathBuf, env: EnvSnapshot, tmp: PathBuf) -> Vec<(String, String)> {
+    use std::os::unix::fs::DirBuilderExt;
     let mut v = vec![gh_config(&home, &env, &tmp)];
     v.extend(uv_tool_dirs(&tmp));
+    v.push(zsh_env(&tmp));
+    let _ = std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(tmp.join("cache"));
     v
+}
+
+/// zsh names heredoc temp files from `TMPPREFIX` (default `/tmp/zsh`), not `TMPDIR`.
+// @spec CLI-BASE-004
+pub fn zsh_env(tmp: &Path) -> (String, String) {
+    (
+        "TMPPREFIX".into(),
+        tmp.join("zsh").to_string_lossy().into_owned(),
+    )
+}
+
+/// The cache variables to set for the agent: each cache whose real location no write grant
+/// covers goes to `{tmp}/cache/<name>`, and `XDG_CACHE_HOME` too when no grant lies inside
+/// `cache_home` (CLI LLD § Per-session caches).
+// @spec CLI-BASE-005, CLI-BASE-006
+pub fn cache_env(
+    platform: Platform,
+    home: &Path,
+    cache_home: &Path,
+    tmp: &Path,
+    write: &[PathBuf],
+) -> Vec<(String, String)> {
+    let covered = |p: &Path| write.iter().any(|w| p.starts_with(w));
+    let pip = match platform {
+        Platform::MacOs => home.join("Library/Caches/pip"),
+        Platform::Linux => cache_home.join("pip"),
+    };
+    let caches = [
+        ("UV_CACHE_DIR", cache_home.join("uv"), "uv"),
+        ("PIP_CACHE_DIR", pip, "pip"),
+        ("npm_config_cache", home.join(".npm"), "npm"),
+        ("YARN_GLOBAL_FOLDER", home.join(".yarn/berry"), "yarn-berry"),
+    ];
+    let dir = tmp.join("cache");
+    let mut out: Vec<(String, String)> = caches
+        .into_iter()
+        .filter(|(_, real, _)| !covered(real))
+        .map(|(k, _, sub)| (k.to_string(), dir.join(sub).to_string_lossy().into_owned()))
+        .collect();
+    if !write
+        .iter()
+        .any(|w| w.starts_with(cache_home) || cache_home.starts_with(w))
+    {
+        out.push((
+            "XDG_CACHE_HOME".into(),
+            dir.join("xdg").to_string_lossy().into_owned(),
+        ));
+    }
+    out
 }
 
 pub fn uv_tool_dirs(tmp: &Path) -> Vec<(String, String)> {

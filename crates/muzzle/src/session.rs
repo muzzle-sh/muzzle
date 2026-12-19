@@ -1788,6 +1788,18 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         .and_then(|h| h.join().ok())
         .unwrap_or_else(|| seed::tool_dirs(home.clone(), snapshot.clone(), tmp_dir.clone()));
     contributions.extend(tool_dirs.into_iter().map(|(k, v)| (EnvSource::Cli, k, v)));
+    // @spec CLI-BASE-005, CLI-BASE-006
+    contributions.extend(
+        seed::cache_env(
+            Platform::host(),
+            &home,
+            &loc.cache_home,
+            &tmp_dir,
+            &spec.write,
+        )
+        .into_iter()
+        .map(|(k, v)| (EnvSource::Cli, k, v)),
+    );
     if let Some(c) = &claude
         && let Some((k, v)) = &c.set_env
     {

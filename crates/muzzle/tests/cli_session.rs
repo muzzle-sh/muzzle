@@ -244,6 +244,62 @@ fn base_003_uv_tool_dirs_in_session() -> Result<(), Failed> {
     )
 }
 
+// Without a toolchain preset, caches and zsh's heredoc files go to the session, overriding the
+// developer's values; with the python preset, uv's real cache stays (and XDG_CACHE_HOME with it).
+// @spec CLI-BASE-004, CLI-BASE-005, CLI-BASE-006
+fn base_004_005_006_caches_in_session() -> Result<(), Failed> {
+    let w = world();
+    let r = session(
+        &w,
+        &[
+            ("npm_config_cache", "/elsewhere/npm"),
+            ("TMPPREFIX", "/tmp/zsh"),
+        ],
+        &["--non-interactive"],
+        "env TMPPREFIX ; env npm_config_cache ; env UV_CACHE_DIR ; env XDG_CACHE_HOME",
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let lines = probe_lines(&w);
+    for (i, end) in ["/zsh", "/cache/npm", "/cache/uv", "/cache/xdg"]
+        .iter()
+        .enumerate()
+    {
+        check(
+            lines.get(i).is_some_and(|l| {
+                l.starts_with("ok /")
+                    && !l.contains("/elsewhere")
+                    && !l.starts_with("ok /tmp/zsh")
+                    && l.ends_with(end)
+            }),
+            format!("line {i} should end with {end}: {lines:?}"),
+        )?;
+    }
+
+    let w = world();
+    std::fs::create_dir_all(w.home.join(".cache/uv")).unwrap();
+    std::fs::create_dir_all(w.home.join(".cache/pip")).unwrap();
+    let r = session(
+        &w,
+        &[],
+        &["--non-interactive", "--preset", "python"],
+        "env UV_CACHE_DIR ; env XDG_CACHE_HOME ; env npm_config_cache",
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let lines = probe_lines(&w);
+    check(
+        lines.first().is_some_and(|l| l == "errno 0"),
+        format!("UV_CACHE_DIR untouched with the python preset: {lines:?}"),
+    )?;
+    check(
+        lines.get(1).is_some_and(|l| l == "errno 0"),
+        format!("XDG_CACHE_HOME untouched with a grant inside it: {lines:?}"),
+    )?;
+    check(
+        lines.get(2).is_some_and(|l| l.ends_with("/cache/npm")),
+        format!("npm still moves: {lines:?}"),
+    )
+}
+
 // The claude-code preset points Claude Code's temp dir at the session's, overriding the
 // developer's value, and turns off its background traffic.
 // @spec CLI-PRE-008
@@ -594,6 +650,10 @@ fn main() {
         t(
             "pre_008_claude_env_in_session",
             pre_008_claude_env_in_session,
+        ),
+        t(
+            "base_004_005_006_caches_in_session",
+            base_004_005_006_caches_in_session,
         ),
         t("run_004_006_abort", run_004_006_abort),
         t(

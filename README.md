@@ -57,7 +57,8 @@ cd my-project
 muzzle run -- claude
 ```
 
-That's it. The first run asks once whether to sign Claude in (it runs `claude setup-token` and
+Recent Homebrew asks once whether to trust a formula from a tap outside Homebrew's own; answer
+yes. That's it. The first run asks once whether to sign Claude in (it runs `claude setup-token` and
 keeps the token out of the agent's reach) and, on macOS if you use `gh` or `go`, whether to trust
 muzzle's certificate. `muzzle setup` asks both ahead of time.
 

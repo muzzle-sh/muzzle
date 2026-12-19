@@ -1244,7 +1244,7 @@ fn base_002_gh_config_dir() {
 
 // The session makes both on a worker thread (pre-spawn setup, CLI-PERF-002): one call, gh's
 // assignment first, then uv's, each directory made.
-// @spec CLI-BASE-002, CLI-BASE-003
+// @spec CLI-BASE-002, CLI-BASE-003, CLI-BASE-004
 #[test]
 fn base_002_003_tool_dirs_together() {
     let d = tempfile::tempdir().unwrap();
@@ -1255,7 +1255,16 @@ fn base_002_003_tool_dirs_together() {
     std::fs::create_dir_all(&tmp).unwrap();
     let env = seed::tool_dirs(home, env(&[]), tmp.clone());
     let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
-    assert_eq!(keys, ["GH_CONFIG_DIR", "UV_TOOL_DIR", "UV_TOOL_BIN_DIR"]);
+    assert_eq!(
+        keys,
+        [
+            "GH_CONFIG_DIR",
+            "UV_TOOL_DIR",
+            "UV_TOOL_BIN_DIR",
+            "TMPPREFIX"
+        ]
+    );
+    assert!(tmp.join("cache").is_dir(), "the per-session cache dir");
     assert_eq!(
         std::fs::read(tmp.join("gh/config.yml")).unwrap(),
         b"editor: vim\n"
@@ -1537,4 +1546,85 @@ fn relax() -> u32 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)
+}
+
+// zsh's heredoc files go to the session's temp dir.
+// @spec CLI-BASE-004
+#[test]
+fn base_004_tmpprefix() {
+    let d = tempfile::tempdir().unwrap();
+    assert_eq!(
+        seed::zsh_env(d.path()),
+        (
+            "TMPPREFIX".to_string(),
+            d.path().join("zsh").to_string_lossy().into_owned()
+        )
+    );
+}
+
+// Each cache without a write grant on its real location goes to the session; XDG_CACHE_HOME
+// only when nothing inside {cache_home} is granted.
+// @spec CLI-BASE-005, CLI-BASE-006
+#[test]
+fn base_005_006_per_session_caches() {
+    use std::path::PathBuf;
+    let home = Path::new("/h");
+    let cache = Path::new("/h/.cache");
+    let tmp = Path::new("/t");
+    let keys = |platform: Platform, write: &[&str]| -> Vec<(String, String)> {
+        let w: Vec<PathBuf> = write.iter().map(PathBuf::from).collect();
+        seed::cache_env(platform, home, cache, tmp, &w)
+    };
+    let names =
+        |v: &[(String, String)]| -> Vec<String> { v.iter().map(|(k, _)| k.clone()).collect() };
+
+    // Nothing granted: every cache moves.
+    let all = keys(Platform::MacOs, &["/proj", "/t"]);
+    assert_eq!(
+        all,
+        [
+            ("UV_CACHE_DIR", "/t/cache/uv"),
+            ("PIP_CACHE_DIR", "/t/cache/pip"),
+            ("npm_config_cache", "/t/cache/npm"),
+            ("YARN_GLOBAL_FOLDER", "/t/cache/yarn-berry"),
+            ("XDG_CACHE_HOME", "/t/cache/xdg"),
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+    );
+
+    // The python preset on Linux: uv's and pip's real caches stay, and so does XDG_CACHE_HOME.
+    assert_eq!(
+        names(&keys(Platform::Linux, &["/h/.cache/uv", "/h/.cache/pip"])),
+        ["npm_config_cache", "YARN_GLOBAL_FOLDER"]
+    );
+    // On macOS pip's real cache is ~/Library/Caches/pip, which that grant doesn't cover.
+    assert_eq!(
+        names(&keys(Platform::MacOs, &["/h/.cache/uv", "/h/.cache/pip"])),
+        ["PIP_CACHE_DIR", "npm_config_cache", "YARN_GLOBAL_FOLDER"]
+    );
+    assert!(
+        names(&keys(Platform::MacOs, &["/h/Library/Caches/pip"]))
+            .iter()
+            .all(|k| k != "PIP_CACHE_DIR")
+    );
+    // The node preset.
+    assert_eq!(
+        names(&keys(
+            Platform::Linux,
+            &[
+                "/h/.npm",
+                "/h/.cache/yarn",
+                "/h/.yarn/berry",
+                "/h/.local/share/pnpm"
+            ]
+        )),
+        ["UV_CACHE_DIR", "PIP_CACHE_DIR"]
+    );
+    // A grant on an ancestor covers everything.
+    assert!(keys(Platform::Linux, &["/h"]).is_empty());
+    // A sibling with a common prefix isn't a grant.
+    assert_eq!(
+        names(&keys(Platform::Linux, &["/h/.npmrc", "/h/.cache-old"])).len(),
+        5
+    );
 }
