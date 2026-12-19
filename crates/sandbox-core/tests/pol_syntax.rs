@@ -150,15 +150,12 @@ fn errors_name_file_line_column_and_rule() {
     let e = rejects(Project, toml, "POL-FILE-001");
     assert_eq!(
         e.file.as_deref(),
-        Some(std::path::Path::new("/work/repo/airlock.toml"))
+        Some(std::path::Path::new("/work/repo/muzzle.toml"))
     );
     assert_eq!(e.line, Some(5));
     assert_eq!(e.col, Some(3));
     let shown = e.to_string();
-    assert!(
-        shown.starts_with("/work/repo/airlock.toml:5:3: "),
-        "{shown}"
-    );
+    assert!(shown.starts_with("/work/repo/muzzle.toml:5:3: "), "{shown}");
     assert!(shown.contains("POL-FILE-001"), "{shown}");
 }
 
@@ -539,7 +536,7 @@ fn project_cannot_declare_credentials() {
 // @spec POL-PROJ-002
 #[test]
 fn managed_table_only_in_user_layer() {
-    let body = "[managed]\npath = \"/etc/airlock/bundle.toml\"\npubkey = \"RWQ\"\n";
+    let body = "[managed]\npath = \"/etc/muzzle/bundle.toml\"\npubkey = \"RWQ\"\n";
     accepts(User, body);
     rejects(Project, body, "POL-PROJ-002");
     rejects(Managed, &bundle(body), "POL-PROJ-002");
@@ -622,6 +619,34 @@ fn project_cannot_set_session_wide_or_user_tables() {
         Project,
         "[gating]\nprotected_refs = [\"refs/heads/prod\"]\n[guard]\nreview_paths = [\"scripts/hooks/**\"]\n",
     );
+}
+
+// @spec POL-FILE-009
+#[test]
+fn file_009_push_repos_are_host_slash_path_globs() {
+    let l = accepts(
+        Project,
+        "[gating]\npush_repos = [\"github.com/acme-forks/*\", \"git.corp.example/team/**\"]\n",
+    );
+    assert_eq!(l.gating.push_repos.len(), 2);
+    accepts(
+        User,
+        "[gating]\npush_repos = [\"git.corp.example:8443/a/b\"]\n",
+    );
+    for bad in [
+        "*.github.com/a/b",
+        "github.com",
+        "github.com/",
+        "/a/b",
+        "GitHub.com/a/b",
+        "https://github.com/a/b",
+    ] {
+        rejects(
+            User,
+            &format!("[gating]\npush_repos = [\"{bad}\"]\n"),
+            "POL-FILE-009",
+        );
+    }
 }
 
 // ---------------------------------------------------------------- POL-MGD-006
@@ -858,7 +883,7 @@ fn parsed_layer_preserves_every_value() {
          [[credentials]]\nname = \"corp\"\nsource = \"env:CORP\"\nplaceholder_env = [\"CORP\"]\nprefix = \"cp_\"\ndestinations = [\"api.corp.example\", { host = \"git.corp.example\", inject = \"basic\" }]\n\
          [[gate]]\nid = \"g1\"\nmatch = { host = \"api.corp.example\", methods = [\"DELETE\"] }\naction = \"prompt\"\nreason = \"deletes\"\n\
          [gating]\nprotected_refs = [\"refs/heads/main\"]\n[guard]\nreview_paths = [\"hooks/**\"]\n[env]\npass = [\"JAVA_HOME\"]\n\
-         [warnings]\nancestor_env = false\n[ipc]\nposix_shm = false\n[managed]\npath = \"/etc/airlock/b.toml\"\npubkey = \"RWabc\"\n",
+         [warnings]\nancestor_env = false\n[ipc]\nposix_shm = false\n[managed]\npath = \"/etc/muzzle/b.toml\"\npubkey = \"RWabc\"\n",
     );
     let v = |r: &[sandbox_core::policy::Rule<String>]| {
         r.iter().map(|x| x.value.clone()).collect::<Vec<_>>()
@@ -918,7 +943,7 @@ fn parsed_layer_preserves_every_value() {
         "unset flags stay unset"
     );
     assert_eq!(l.ipc_posix_shm, Some(false));
-    assert_eq!(l.managed.as_ref().unwrap().path, "/etc/airlock/b.toml");
+    assert_eq!(l.managed.as_ref().unwrap().path, "/etc/muzzle/b.toml");
     assert_eq!(l.version, 1);
 }
 
@@ -1199,15 +1224,15 @@ fn inline_network_table_is_equivalent() {
 #[test]
 fn reference_examples_parse() {
     let doc = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/airlock-toml.md"),
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/muzzle-toml.md"),
     )
     .unwrap();
     let mut n = 0;
     for block in doc.split("```toml\n").skip(1) {
         let body = &block[..block.find("```").unwrap()];
         let kind = match body.lines().next().unwrap() {
-            "# file: airlock.toml" => Project,
-            "# file: ~/.config/airlock/config.toml" => User,
+            "# file: muzzle.toml" => Project,
+            "# file: ~/.config/muzzle/config.toml" => User,
             other => panic!("example without a file line: {other}"),
         };
         accepts(kind, body);

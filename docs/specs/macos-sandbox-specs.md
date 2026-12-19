@@ -47,7 +47,7 @@ Terms used throughout:
 
 - [x] **MAC-FS-001**: For each policy `read` path, the profile shall allow `file-read*` and `process-exec*`. For each `write` path, it shall allow `file-read*`, `file-write*` and `process-exec*`. Every path shall be emitted as an escaped string literal in POL canonical form.
 - [x] **MAC-FS-002**: The system shall omit from the profile any grant whose path does not exist at session start, and list it in `sandbox.applied` (POL-PATH-007).
-- [x] **MAC-FS-003**: The profile shall grant read access to the root directory itself (not its tree), `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`, the `/private/etc` entries `hosts`, `passwd`, `group`, `localtime`, `ssl`, `resolv.conf`, `services`, `protocols` and `apache2/mime.types`, `/private/var/db/timezone`, the dyld shared cache, `/opt/homebrew` (or `/usr/local` on Intel), `/Library/Developer/CommandLineTools`, `/Applications/Xcode.app` where present, and `/private/var/db/xcode_select_link`.
+- [x] **MAC-FS-003**: The profile shall grant read access to the root directory itself (not its tree), `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`, `/Library/Frameworks`, the `/private/etc` entries `hosts`, `passwd`, `group`, `localtime`, `ssl`, `resolv.conf`, `services`, `protocols` and `apache2/mime.types`, `/private/var/db/timezone`, the dyld shared cache, `/opt/homebrew` (or `/usr/local` on Intel), `/Library/Developer/CommandLineTools`, `/Applications/Xcode.app` where present, and `/private/var/db/xcode_select_link`.
 - [x] **MAC-FS-007**: The profile shall grant read and exec on the Xcode bundle of the selected developer dir: for the inherited `DEVELOPER_DIR` and for the target of `/private/var/db/xcode_select_link`, the nearest ancestor of the canonical path whose name ends in `.app` and that contains `Contents/Developer`; a path without such an ancestor shall add no grant.
 - [x] **MAC-FS-004**: The profile shall grant write access to `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`, and the slot temp dir.
 - [x] **MAC-FS-005**: The profile shall end with explicit denies:
@@ -64,6 +64,7 @@ Terms used throughout:
 - [x] **MAC-NET-003**: The profile shall allow `network-bind` and `network-inbound` only for `(local tcp "localhost:*")` and for unix sockets under `write` grants.
 - [x] **MAC-NET-004**: The profile shall not allow `mach-lookup` of `com.apple.dnssd.service` or `com.apple.SystemConfiguration.DNSConfiguration`, and shall deny access to `/private/var/run/mDNSResponder`.
 - [x] **MAC-NET-005**: The profile shall never use the `remote ip` filter.
+- [x] **MAC-NET-006**: The system shall report a loopback port as session-listened only while a process inside the session's sandbox (`sandbox_check` against the slot marker, as in PROC-STOP-006) holds a listening TCP socket on that port, read at the time of the check rather than from the sampled ledger (PROC-TRACK-006).
 
 ## Profile: Escape Channels (regression)
 
@@ -71,7 +72,7 @@ Terms used throughout:
 - [x] **MAC-ESC-002**: A sandboxed `launchctl submit` or `launchctl bootstrap` shall neither create a launchd job nor cause its command to run.
 - [x] **MAC-ESC-003**: A sandboxed process shall be unable to create a hard link to a protected path.
 - [x] **MAC-ESC-004**: A sandboxed process shall be unable to write preferences to any domain.
-- [x] **MAC-ESC-005**: A sandboxed process shall be unable to signal a process sandboxed by a different airlock session.
+- [x] **MAC-ESC-005**: A sandboxed process shall be unable to signal a process sandboxed by a different muzzle session.
 
 ## Documented Gaps
 

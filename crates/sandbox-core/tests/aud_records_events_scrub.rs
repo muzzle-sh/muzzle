@@ -197,7 +197,7 @@ fn long_strings_truncated_and_argv_capped() {
 fn start_info() -> SessionStart {
     SessionStart {
         session_id: SESSION_ID.into(),
-        airlock_version: "0.1.0".into(),
+        muzzle_version: "0.1.0".into(),
         os: "linux".into(),
         arch: "x86_64".into(),
         kernel: "6.8.0".into(),
@@ -225,7 +225,7 @@ fn session_start_contents() {
     assert_eq!(e.ty, EventType::SessionStart);
     let d = &e.data;
     assert_eq!(d["session_id"], SESSION_ID);
-    assert_eq!(d["airlock_version"], "0.1.0");
+    assert_eq!(d["muzzle_version"], "0.1.0");
     assert_eq!(
         (d["os"].as_str(), d["arch"].as_str(), d["kernel"].as_str()),
         (Some("linux"), Some("x86_64"), Some("6.8.0"))
@@ -316,14 +316,14 @@ fn aborted_session_log_has_start_and_abort() {
     w.seal(session_abort(
         10,
         AbortReason::PolicyInvalid,
-        "airlock.toml:3:1: unknown key",
+        "muzzle.toml:3:1: unknown key",
     ));
     let v = parsed(&lines(&dir.join(format!("{SESSION_ID}.jsonl"))));
     assert_eq!(v.len(), 2);
     assert!(v[0]["data"].get("policy_hash").is_none());
     assert_eq!(v[1]["type"], "session.abort");
     assert_eq!(v[1]["data"]["reason"], "policy_invalid");
-    assert_eq!(v[1]["data"]["detail"], "airlock.toml:3:1: unknown key");
+    assert_eq!(v[1]["data"]["detail"], "muzzle.toml:3:1: unknown key");
     for (r, s) in [
         (AbortReason::PolicyUntrusted, "policy_untrusted"),
         (AbortReason::KernelUnsupported, "kernel_unsupported"),

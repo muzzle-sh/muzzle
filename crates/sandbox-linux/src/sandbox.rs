@@ -77,6 +77,8 @@ pub const PROC_READ: &[&str] = &["/proc"];
 pub struct Hooks {
     pub audit: Option<AuditFn>,
     pub on_proxy_connect: Option<ProxyPortFn>,
+    /// Shared with the proxy's loopback check (EGR-REQ-010).
+    pub bound: Option<std::sync::Arc<crate::notify::BoundSockets>>,
 }
 
 /// Rights Landlock accepts on a non-directory.
@@ -193,6 +195,7 @@ impl LinuxSandbox {
             pidfd_thread: layers.pidfd_thread,
             audit: hooks.audit,
             on_proxy_connect: hooks.on_proxy_connect,
+            bound: hooks.bound.unwrap_or_default(),
         };
         let mut mechanisms = vec![];
         if let Some(a) = abi {

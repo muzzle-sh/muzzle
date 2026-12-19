@@ -1,4 +1,4 @@
-# Contributing to airlock
+# Contributing to muzzle
 
 Thanks for helping. Before your first pull request is merged you'll be asked to sign the
 Contributor License Agreement ([CLA.md](CLA.md), or [CCLA.md](CCLA.md) for a company); the CLA
@@ -6,7 +6,7 @@ check on the pull request walks you through it.
 
 ## How changes are made
 
-airlock uses linked-intent development: every change flows one way through
+muzzle uses linked-intent development: every change flows one way through
 
 ```
 docs/high-level-design.md → docs/llds/ → docs/specs/ (EARS) → tests → code
@@ -48,6 +48,6 @@ budget is tight.
 
 ## Versions
 
-The binary follows semantic versioning. The policy file format (`version` in `airlock.toml`),
+The binary follows semantic versioning. The policy file format (`version` in `muzzle.toml`),
 the audit record format (`v` in each record) and the extension-trait API (`PolicyProvider`,
 `AuditSink`) are versioned independently of the binary; the trait API is unstable before 1.0.

@@ -1,4 +1,4 @@
-//! `sandbox-core`: the policy model (POL) and audit chain (AUD) shared by every airlock
+//! `sandbox-core`: the policy model (POL) and audit chain (AUD) shared by every muzzle
 //! component, plus the two enterprise extension seams, [`policy::PolicyProvider`] and
 //! [`audit::AuditSink`].
 //!
@@ -6,7 +6,7 @@
 //!
 //! This crate's Rust API, the extension traits included, is unstable before 1.0: minor releases
 //! may change it. It is versioned independently of the policy file format (`version` in
-//! `airlock.toml`) and the audit record format (`v` in each record), which have their own
+//! `muzzle.toml`) and the audit record format (`v` in each record), which have their own
 //! compatibility rules (REL-VER-002).
 
 pub mod audit;

@@ -21,7 +21,7 @@ Terms used throughout:
 ## Events
 
 - [x] **AUD-EVT-001**: The first record of every session log shall be `session.start`. It shall contain:
-  - the session id, airlock version, and OS, architecture and kernel;
+  - the session id, muzzle version, and OS, architecture and kernel;
   - the kernel features detected and the protections in force;
   - the project root, the scrubbed argv, and the provider ids;
   - `policy_hash` when policy resolution succeeded.
@@ -111,40 +111,40 @@ Terms used throughout:
 
 ## Replay
 
-- [x] **AUD-REPLAY-001**: When `airlock replay` is given a session, the system shall verify the log's chain before rendering. It shall display one status in a header: intact and sealed, unsealed, in progress (the log is locked by a running session; the records written so far are still rendered), or broken at a given `seq`.
-- [x] **AUD-REPLAY-002**: If `airlock replay` finds a broken chain, then the system shall still render all records and mark every record after the break as unverified.
-- [x] **AUD-REPLAY-003**: `airlock replay` shall support filtering records by type (`--type`), by denied decisions (`--denied`), and by start time (`--since`). `--since` shall accept an RFC 3339 timestamp or a relative duration (`<n>s`, `<n>m`, `<n>h`, `<n>d`, counted back from now), and shall reject any other value with a usage error.
+- [x] **AUD-REPLAY-001**: When `muzzle replay` is given a session, the system shall verify the log's chain before rendering. It shall display one status in a header: intact and sealed, unsealed, in progress (the log is locked by a running session; the records written so far are still rendered), or broken at a given `seq`.
+- [x] **AUD-REPLAY-002**: If `muzzle replay` finds a broken chain, then the system shall still render all records and mark every record after the break as unverified.
+- [x] **AUD-REPLAY-003**: `muzzle replay` shall support filtering records by type (`--type`), by denied decisions (`--denied`), and by start time (`--since`). `--since` shall accept an RFC 3339 timestamp or a relative duration (`<n>s`, `<n>m`, `<n>h`, `<n>d`, counted back from now), and shall reject any other value with a usage error.
 - [x] **AUD-REPLAY-004**: When rendering audit content to a terminal, the system shall display C0 and C1 control characters, bidi-override characters and zero-width characters as visible escapes.
 
 ## Verify
 
-- [x] **AUD-VERIFY-001**: `airlock verify` shall exit with one of these codes:
+- [x] **AUD-VERIFY-001**: `muzzle verify` shall exit with one of these codes:
   - 0 when the log is intact and sealed;
   - 1 when the chain is broken;
   - 2 when the log is unsealed;
   - 3 when the log is locked by a running session;
   - 4 on a usage error, an I/O error, a missing file, or an unparseable header.
-- [x] **AUD-VERIFY-002**: When a log is both broken and unsealed, `airlock verify` shall report it as broken. It shall treat a partial final line as unsealed.
+- [x] **AUD-VERIFY-002**: When a log is both broken and unsealed, `muzzle verify` shall report it as broken. It shall treat a partial final line as unsealed.
 - [x] **AUD-VERIFY-003**: The audit verifier shall treat as broken any line that contains duplicate JSON keys or is not byte-identical to its own JCS serialization.
 - [x] **AUD-VERIFY-004**: The audit verifier shall check chain integrity without validating record payloads against any event schema version.
 
 ## Export
 
-- [x] **AUD-EXPORT-001**: `airlock export` shall produce JSONL by default, or Markdown with `--format md`. In Markdown output, all record content shall appear inside fenced code blocks.
-- [x] **AUD-EXPORT-002**: By default, `airlock export` shall apply these replacements in order, matching only on path-component or word boundaries:
+- [x] **AUD-EXPORT-001**: `muzzle export` shall produce JSONL by default, or Markdown with `--format md`. In Markdown output, all record content shall appear inside fenced code blocks.
+- [x] **AUD-EXPORT-002**: By default, `muzzle export` shall apply these replacements in order, matching only on path-component or word boundaries:
   1. the project root becomes `{project}`;
   2. the home directory becomes `~`;
   3. the username becomes `<user>`.
-- [x] **AUD-EXPORT-003**: Where `--redact-hosts` is given, `airlock export` shall replace these with pseudonyms (`host-N` for hostnames, `ip-N` for addresses, `path-N` for unix paths):
+- [x] **AUD-EXPORT-003**: Where `--redact-hosts` is given, `muzzle export` shall replace these with pseudonyms (`host-N` for hostnames, `ip-N` for addresses, `path-N` for unix paths):
   - hostnames under no public suffix;
   - hostnames under the user config's `[audit] internal_domains`;
   - RFC 1918, ULA and link-local addresses;
   - unix paths under home.
 
   Pseudonyms shall be numbered from 1 in first-seen order within one export, separately for each kind. The same value shall get the same pseudonym throughout one export. The mapping shall never be stored or written.
-- [x] **AUD-EXPORT-004**: `airlock export` shall re-apply the scrubber's pattern detectors and structural rules (AUD-SCRUB-005, AUD-SCRUB-006, AUD-EVT-006) to every exported record.
-- [x] **AUD-EXPORT-005**: If the source log is broken or unsealed, then `airlock export` shall refuse unless `--force` is given. With `--force`, it shall state the source's verification status in the export header and, for Markdown, at the top of the output.
-- [x] **AUD-EXPORT-006**: `airlock export` shall chain the exported records with a new nonce. The export header shall carry the source log's final hash and verification status.
+- [x] **AUD-EXPORT-004**: `muzzle export` shall re-apply the scrubber's pattern detectors and structural rules (AUD-SCRUB-005, AUD-SCRUB-006, AUD-EVT-006) to every exported record.
+- [x] **AUD-EXPORT-005**: If the source log is broken or unsealed, then `muzzle export` shall refuse unless `--force` is given. With `--force`, it shall state the source's verification status in the export header and, for Markdown, at the top of the output.
+- [x] **AUD-EXPORT-006**: `muzzle export` shall chain the exported records with a new nonce. The export header shall carry the source log's final hash and verification status.
 
 ## Performance
 

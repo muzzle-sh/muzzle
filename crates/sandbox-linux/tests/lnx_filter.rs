@@ -801,3 +801,27 @@ fn unsafe_applies_what_is_available_and_reports_losses() {
     );
     assert_eq!(l.landlock_abi, Some(4));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Session-listened ports
+
+// @spec LNX-NET-009
+#[test]
+fn net_009_listen_inodes_from_proc_net_tcp() {
+    let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:1F40 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0000000000000000 100 0 0 10 0
+   1: 0100007F:1F40 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1000        0 5555 1 0000000000000000 20 4 30 10 -1
+   2: 00000000:0016 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 77 1 0000000000000000 100 0 0 10 0
+";
+    assert_eq!(
+        sandbox_linux::addr::listen_inodes(tcp, 8000),
+        vec![4242],
+        "LISTEN only"
+    );
+    assert_eq!(sandbox_linux::addr::listen_inodes(tcp, 22), vec![77]);
+    assert!(sandbox_linux::addr::listen_inodes(tcp, 9000).is_empty());
+    let tcp6 = "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 00000000000000000000000001000000:1F40 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 9001 1 0000000000000000 100 0 0 10 0
+";
+    assert_eq!(sandbox_linux::addr::listen_inodes(tcp6, 8000), vec![9001]);
+}

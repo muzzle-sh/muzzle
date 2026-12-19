@@ -52,7 +52,7 @@ fn fixture_serves_static_content_over_verified_tls() {
     assert!(!f.addr.starts_with("127."), "{}", f.addr);
     let (st, body) = get(&f, "/hello.txt");
     assert_eq!(st, 200);
-    assert!(String::from_utf8_lossy(&body).contains("airlock fixture"));
+    assert!(String::from_utf8_lossy(&body).contains("muzzle fixture"));
     assert_eq!(get(&f, "/nope").0, 404);
     assert_eq!(
         get(&f, "/../fixture-ca.pem").0,
@@ -105,7 +105,7 @@ fn fixture_serves_static_content_over_verified_tls() {
     }
 }
 
-// git's first push request gets a smart-HTTP advertisement, so a push reaches airlock's gate.
+// git's first push request gets a smart-HTTP advertisement, so a push reaches muzzle's gate.
 // @spec REL-COMPAT-008
 #[test]
 fn fixture_advertises_receive_pack() {

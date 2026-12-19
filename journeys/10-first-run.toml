@@ -1,4 +1,4 @@
-# The first run, as the README quickstart has it: brew install, cd my-project, airlock run -- claude.
+# The first run, as the README quickstart has it: brew install, cd my-project, muzzle run -- claude.
 # Signing in needs a secret store for the token: the login keychain on macOS, a Secret Service on
 # Linux (`keyring = true` gives each Linux step GNOME Keyring, as on a desktop). A Linux machine
 # without one (a server, a container) gets no question; see the last journey.
@@ -10,8 +10,8 @@ platforms = ["macos", "linux"]
 keyring = true
 setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
 steps = [
-  { run = "cd ~/my-project && airlock run -- claude" },
-  { expect = "Claude Code isn't signed in for airlock yet. Sign in now? [Y/n]" },
+  { run = "cd ~/my-project && muzzle run -- claude" },
+  { expect = "Claude Code isn't signed in for muzzle yet. Sign in now? [Y/n]" },
   { send = "\r" },
   { expect = "Paste code here if prompted" },
   { send = "browser-code\r" },
@@ -23,9 +23,9 @@ steps = [
   { exit = 0 },
   { lacks = "LEAK" },
   { lacks = "[y/N] [y/N]" },
-  { sh = "airlock secret list", has = "claude-oauth" },
+  { sh = "muzzle secret list", has = "claude-oauth" },
   # The second run asks nothing and is signed in.
-  { run = "cd ~/my-project && airlock run -- claude -p ''" },
+  { run = "cd ~/my-project && muzzle run -- claude -p ''" },
   { expect = "claude: signed in" },
   { exit = 0 },
   { lacks = "Sign in now?" },
@@ -36,7 +36,7 @@ name = "quickstart: Enter, y and Y all mean yes; the token is captured on a 60-c
 platforms = ["macos", "linux"]
 keyring = true
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p ''", cols = 60 },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p ''", cols = 60 },
   { expect = "Sign in now? [Y/n]" },
   { send = "Y\r" },
   { expect = "Paste code here if prompted" },
@@ -52,19 +52,19 @@ name = "first run: answering no continues unsigned and is never asked again"
 platforms = ["macos", "linux"]
 keyring = true
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p ''" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p ''" },
   { expect = "Sign in now? [Y/n]" },
   { send = "n\r" },
-  { expect = "run airlock setup when you want Claude signed in" },
+  { expect = "run muzzle setup when you want Claude signed in" },
   { expect = "Not logged in" },
   { exit = 1 },
-  { run = "cd ~/p && airlock run -- claude -p ''" },
+  { run = "cd ~/p && muzzle run -- claude -p ''" },
   { expect = "Not logged in" },
   { exit = 1 },
   { lacks = "Sign in now?" },
-  # airlock setup still offers it. (On macOS it then offers the certificate; the trailing read
+  # muzzle setup still offers it. (On macOS it then offers the certificate; the trailing read
   # takes the same "n" on Linux.)
-  { run = "airlock setup; [ \"$(uname)\" = Darwin ] || read -r _" },
+  { run = "muzzle setup; [ \"$(uname)\" = Darwin ] || read -r _" },
   { expect = "Sign in now? [Y/n]" },
   { send = "\r" },
   { expect = "Paste code here if prompted" },
@@ -76,23 +76,23 @@ steps = [
 ]
 
 [[journey]]
-name = "macOS: airlock setup offers both steps, even after a no, and reports each"
+name = "macOS: muzzle setup offers both steps, even after a no, and reports each"
 platforms = ["macos"]
 ca_question = true
 steps = [
-  { run = "airlock setup" },
+  { run = "muzzle setup" },
   { expect = "Sign in now? [Y/n]" },
   { send = "\r" },
   { expect = "Paste code here if prompted" },
   { send = "code\r" },
   { expect = "Stored claude-oauth" },
-  { expect = "Install airlock's certificate" },
+  { expect = "Install muzzle's certificate" },
   { send = "n\r" },
   { expect = "Claude Code: signed in" },
   { expect = "certificate: skipped" },
   { exit = 0 },
-  { run = "airlock setup" },
-  { expect = "Install airlock's certificate" },
+  { run = "muzzle setup" },
+  { expect = "Install muzzle's certificate" },
   { send = "n\r" },
   { expect = "Claude Code: signed in" },
   { expect = "certificate: skipped" },
@@ -101,11 +101,11 @@ steps = [
 ]
 
 [[journey]]
-name = "first run: Ctrl-C at the sign-in question stops airlock cleanly"
+name = "first run: Ctrl-C at the sign-in question stops muzzle cleanly"
 platforms = ["macos", "linux"]
 keyring = true
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p ''" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p ''" },
   { expect = "Sign in now? [Y/n]" },
   { send = "\u0003" },
   { exit = 130 },
@@ -117,7 +117,7 @@ name = "first run: Ctrl-C during claude setup-token falls back to a paste, Enter
 platforms = ["macos", "linux"]
 keyring = true
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p ''" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p ''" },
   { expect = "Sign in now? [Y/n]" },
   { send = "\r" },
   { expect = "Paste code here if prompted" },
@@ -127,16 +127,16 @@ steps = [
   { expect = "nothing was stored" },
   { expect = "Not logged in" },
   { exit = 1 },
-  { sh = "airlock secret list", lacks = "claude-oauth" },
+  { sh = "muzzle secret list", lacks = "claude-oauth" },
 ]
 
 [[journey]]
-name = "first run: setup-token shows two tokens, so airlock asks for a paste"
+name = "first run: setup-token shows two tokens, so muzzle asks for a paste"
 platforms = ["macos", "linux"]
 keyring = true
 env = { JOURNEY_SETUP_TOKEN = "twice" }
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p ''" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p ''" },
   { expect = "Sign in now? [Y/n]" },
   { send = "\r" },
   { expect = "Paste code here if prompted" },
@@ -154,7 +154,7 @@ platforms = ["macos", "linux"]
 keyring = true
 env = { JOURNEY_SETUP_TOKEN = "cancel" }
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p ''" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p ''" },
   { expect = "Sign in now? [Y/n]" },
   { send = "\r" },
   { expect = "Paste code here if prompted" },
@@ -164,14 +164,14 @@ steps = [
   { send = "abc\r" },
   { expect = "Not logged in" },
   { exit = 1 },
-  { sh = "airlock secret list", lacks = "claude-oauth" },
+  { sh = "muzzle secret list", lacks = "claude-oauth" },
 ]
 
 [[journey]]
 name = "first run: an API key user is never asked to sign in"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p ''" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p ''" },
   { expect = "claude: signed in (the agent holds a placeholder)" },
   { exit = 0 },
   { lacks = "Sign in now?" },
@@ -179,34 +179,34 @@ steps = [
 ]
 
 [[journey]]
-name = "unattended first run: one line names airlock setup, and the run still happens"
+name = "unattended first run: one line names muzzle setup, and the run still happens"
 platforms = ["macos", "linux"]
 keyring = true
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p '' </dev/null | cat" },
-  { expect = "airlock: Claude Code isn't signed in for airlock: run airlock setup once at a terminal" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p '' </dev/null | cat" },
+  { expect = "muzzle: Claude Code isn't signed in for muzzle: run muzzle setup once at a terminal" },
   { expect = "Not logged in" },
   { exit = 0 },
   { lacks = "Sign in now?" },
-  { run = "airlock setup </dev/null" },
+  { run = "muzzle setup </dev/null" },
   { expect = "run it at a terminal" },
   { exit = 1 },
 ]
 
 [[journey]]
-name = "Linux without a secret store: no sign-in question; Claude's own /login is the way, and airlock setup says so"
+name = "Linux without a secret store: no sign-in question; Claude's own /login is the way, and muzzle setup says so"
 platforms = ["linux"]
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p ''" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p ''" },
   { expect = "Not logged in" },
   { exit = 1 },
   { lacks = "Sign in now?" },
-  { lacks = "run airlock setup" },
-  { run = "cd ~/p && airlock run -- claude -p '' </dev/null | cat" },
+  { lacks = "run muzzle setup" },
+  { run = "cd ~/p && muzzle run -- claude -p '' </dev/null | cat" },
   { expect = "Not logged in" },
   { exit = 0 },
-  { lacks = "run airlock setup" },
-  { run = "airlock setup" },
+  { lacks = "run muzzle setup" },
+  { run = "muzzle setup" },
   { expect = "sign in inside Claude with /login" },
   { exit = 0 },
   { lacks = "Sign in now?" },

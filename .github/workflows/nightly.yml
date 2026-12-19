@@ -43,7 +43,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release --locked -p airlock
+      - run: cargo build --release --locked -p muzzle
       # Tools the agent and MCP scenarios need that the runner images lack. A failed install
       # leaves the scenario reported as "skip", not the job failed.
       - name: install OpenClaw and uv
@@ -55,18 +55,18 @@ jobs:
         run: |
           curl -fsSL https://claude.ai/install.sh | bash || echo "Claude Code not installed"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      # gh builds that trust only the Keychain need airlock's CA there, as a developer's first
-      # run offers. `airlock trust install` asks for the password in a dialog, which waits
+      # gh builds that trust only the Keychain need muzzle's CA there, as a developer's first
+      # run offers. `muzzle trust install` asks for the password in a dialog, which waits
       # forever on a runner's unattended desktop, so trust the CA as admin instead (the runner
       # images allow that without a prompt). Bounded: a hang fails this step, not the night.
-      - name: trust airlock's CA (macOS)
+      - name: trust muzzle's CA (macOS)
         if: runner.os == 'macOS'
         timeout-minutes: 2
         continue-on-error: true
         run: |
-          target/release/airlock trust refresh
+          target/release/muzzle trust refresh
           sudo security add-trusted-cert -d -r trustRoot -p ssl \
-            -k /Library/Keychains/System.keychain "$HOME/.cache/airlock/trust/airlock-ca.pem"
+            -k /Library/Keychains/System.keychain "$HOME/.cache/muzzle/trust/muzzle-ca.pem"
       # The workflow's own read-only token, for the `gh` and git-auth scenarios through the
       # `github` credential entry. The agent only sees a placeholder, and the runner redacts the
       # value from what it prints and writes.

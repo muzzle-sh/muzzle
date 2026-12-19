@@ -3,87 +3,87 @@
 [[journey]]
 name = "macOS: the first run offers the certificate; yes runs trust install, and a refusal doesn't break the run"
 # Headless, macOS refuses the trust change without its password dialog, so this checks that
-# airlock asks, tries, reports the outcome and carries on. The dialog itself is a manual check.
+# muzzle asks, tries, reports the outcome and carries on. The dialog itself is a manual check.
 platforms = ["macos"]
 ca_question = true
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p gh-read", timeout = 60 },
-  { expect = "Install airlock's certificate so gh and go work through airlock? macOS will ask for your password. [Y/n]" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p gh-read", timeout = 60 },
+  { expect = "Install muzzle's certificate so gh and go work through muzzle? macOS will ask for your password. [Y/n]" },
   { send = "\r" },
-  { expect = "airlock: ", timeout = 60 },
+  { expect = "muzzle: ", timeout = 60 },
   { expect = "claude: task gh-read exited", timeout = 60 },
   { exit = 0, timeout = 60 },
   { lacks = "panicked" },
   { lacks = "No such file or directory" },
-  { sh = "cd ~/p && airlock doctor", has = "airlock CA in the login Keychain:" },
+  { sh = "cd ~/p && muzzle doctor", has = "muzzle CA in the login Keychain:" },
 ]
 
 [[journey]]
 name = "macOS: declining the certificate is remembered, and the run goes on"
 # Whether gh then works depends on the gh build: some trust only the Keychain (a certificate
-# error), others also read SSL_CERT_FILE, which airlock points at its bundle (works).
+# error), others also read SSL_CERT_FILE, which muzzle points at its bundle (works).
 platforms = ["macos"]
 ca_question = true
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p gh-read", timeout = 60 },
-  { expect = "Install airlock's certificate" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p gh-read", timeout = 60 },
+  { expect = "Install muzzle's certificate" },
   { send = "n\r" },
-  { expect = "run airlock setup when you want it" },
+  { expect = "run muzzle setup when you want it" },
   { expect = "claude: task gh-read exited", timeout = 60 },
   { exit = 0, timeout = 60 },
   { lacks = "panicked" },
-  { run = "cd ~/p && airlock run -- claude -p ''" },
+  { run = "cd ~/p && muzzle run -- claude -p ''" },
   { exit = 0 },
-  { lacks = "Install airlock's certificate" },
-  { sh = "cd ~/p && airlock doctor", has = "not installed" },
+  { lacks = "Install muzzle's certificate" },
+  { sh = "cd ~/p && muzzle doctor", has = "not installed" },
 ]
 
 [[journey]]
-name = "macOS: reinstalling a different airlock build: doctor names the secret to re-store, and re-storing fixes it"
+name = "macOS: reinstalling a different muzzle build: doctor names the secret to re-store, and re-storing fixes it"
 platforms = ["macos"]
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
 setup = [
   "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
-  "printf 'ghp_Journey000000000000000000000000000000\\n' | airlock secret set github --stdin",
+  "printf 'ghp_Journey000000000000000000000000000000\\n' | muzzle secret set github --stdin",
 ]
 steps = [
-  { sh = "cd ~/my-project && airlock doctor", has = "github (os-store:airlock/github)\n", lacks = "can't read" },
-  { root = "install -m 0755 /usr/local/libexec/airlock-rebuilt /usr/local/bin/airlock" },
-  { sh = "cd ~/my-project && airlock doctor", has = ["stored, but this airlock build can't read it: run airlock secret set github", "A session can start here, but airlock can't supply: github."] },
-  { run = "cd ~/my-project && airlock run --non-interactive -- claude -p 'branch fix-typo commit push-branch'", timeout = 90 },
-  { expect = "run airlock doctor at a terminal to see why", timeout = 60 },
+  { sh = "cd ~/my-project && muzzle doctor", has = "github (os-store:muzzle/github)\n", lacks = "can't read" },
+  { root = "install -m 0755 /usr/local/libexec/muzzle-rebuilt /usr/local/bin/muzzle" },
+  { sh = "cd ~/my-project && muzzle doctor", has = ["stored, but this muzzle build can't read it: run muzzle secret set github", "A session can start here, but muzzle can't supply: github."] },
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'branch fix-typo commit push-branch'", timeout = 90 },
+  { expect = "run muzzle doctor at a terminal to see why", timeout = 60 },
   { exit = 0, timeout = 90 },
-  { run = "airlock secret set github" },
+  { run = "muzzle secret set github" },
   { expect = "Value for github:" },
   { send = "ghp_Journey000000000000000000000000000000\r" },
   { expect = "Stored github" },
   { exit = 0 },
-  { sh = "cd ~/my-project && airlock doctor", lacks = "can't read" },
-  { run = "cd ~/my-project && airlock run --non-interactive -- claude -p 'push-branch'", timeout = 90 },
+  { sh = "cd ~/my-project && muzzle doctor", lacks = "can't read" },
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'push-branch'", timeout = 90 },
   { expect = "claude: task push-branch exited 0", timeout = 60 },
   { exit = 0, timeout = 90 },
 ]
 
 
 [[journey]]
-name = "macOS: a Claude subscriber reinstalls airlock: the next run says the sign-in can't be read and signs in again"
+name = "macOS: a Claude subscriber reinstalls muzzle: the next run says the sign-in can't be read and signs in again"
 platforms = ["macos"]
 steps = [
-  { run = "airlock setup" },
+  { run = "muzzle setup" },
   { expect = "Sign in now? [Y/n]" },
   { send = "\r" },
   { expect = "Paste code here if prompted" },
   { send = "code\r" },
   { expect = "Stored claude-oauth" },
-  { expect = "Install airlock's certificate" },
+  { expect = "Install muzzle's certificate" },
   { send = "n\r" },
   { exit = 0 },
-  { root = "install -m 0755 /usr/local/libexec/airlock-rebuilt /usr/local/bin/airlock" },
-  { sh = "mkdir -p ~/p && cd ~/p && airlock doctor", has = "airlock can't supply: claude-oauth" },
-  { run = "cd ~/p && airlock run -- claude" },
-  { expect = "Claude Code's sign-in for airlock can't be read by this airlock build (reinstalled?). Sign in again now? [Y/n]" },
+  { root = "install -m 0755 /usr/local/libexec/muzzle-rebuilt /usr/local/bin/muzzle" },
+  { sh = "mkdir -p ~/p && cd ~/p && muzzle doctor", has = "muzzle can't supply: claude-oauth" },
+  { run = "cd ~/p && muzzle run -- claude" },
+  { expect = "Claude Code's sign-in for muzzle can't be read by this muzzle build (reinstalled?). Sign in again now? [Y/n]" },
   { send = "\r" },
   { expect = "Paste code here if prompted" },
   { send = "code\r" },
@@ -92,17 +92,17 @@ steps = [
   { expect = "claude> " },
   { send = "exit\r" },
   { exit = 0 },
-  { sh = "cd ~/p && airlock doctor", lacks = "can't supply" },
+  { sh = "cd ~/p && muzzle doctor", lacks = "can't supply" },
 ]
 
 [[journey]]
-name = "macOS: airlock trust install right after installing, before any session"
+name = "macOS: muzzle trust install right after installing, before any session"
 # Headless, macOS refuses the trust change itself (no password dialog); what must work here is
 # everything before it: the CA made and written on a machine that never ran a session.
 platforms = ["macos"]
 steps = [
-  { run = "airlock trust install" },
-  { expect = "airlock" },
+  { run = "muzzle trust install" },
+  { expect = "muzzle" },
   { lacks = "No such file or directory" },
-  { sh = "test -s ~/.cache/airlock/trust/airlock-ca.pem && stat -f %Lp ~/.cache/airlock/trust", has = "700" },
+  { sh = "test -s ~/.cache/muzzle/trust/muzzle-ca.pem && stat -f %Lp ~/.cache/muzzle/trust", has = "700" },
 ]

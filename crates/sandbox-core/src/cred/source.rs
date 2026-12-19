@@ -218,7 +218,7 @@ impl Resolver {
         let (tx, rx) = channel::<(String, Source)>();
         let sh = shared.clone();
         std::thread::Builder::new()
-            .name("airlock-cred-resolver".into())
+            .name("muzzle-cred-resolver".into())
             .spawn(move || {
                 for (name, source) in rx {
                     let raw = match &source {

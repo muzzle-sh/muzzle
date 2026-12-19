@@ -24,24 +24,24 @@ reference number. Record the exact OS build with each published result.
 
 | Measurement | How | Bar |
 |---|---|---|
-| Pre-spawn setup, warm | `setup_ns` from each session's `session.end`: airlock's own work from entering `run` orchestration (after argument parsing and the password-database lookup) to just before the agent is spawned; p50 and p95 of 100 sessions | p50 < 1.5 ms |
+| Pre-spawn setup, warm | `setup_ns` from each session's `session.end`: muzzle's own work from entering `run` orchestration (after argument parsing and the password-database lookup) to just before the agent is spawned; p50 and p95 of 100 sessions | p50 < 1.5 ms |
 | Pre-spawn setup, cold | the same, each run with fresh state and cache dirs (CA, trust files and profile cache built) | reported |
-| End-to-end delta to `exec` | a tiny agent (`bench/stamp.c`) prints the wall clock as it starts; launch-to-stamp through `airlock run` minus the same launched directly; p50 and p95 | published |
-| Whole session | hyperfine, `airlock run -- /usr/bin/true` minus `/usr/bin/true` | published |
+| End-to-end delta to `exec` | a tiny agent (`bench/stamp.c`) prints the wall clock as it starts; launch-to-stamp through `muzzle run` minus the same launched directly; p50 and p95 | published |
+| Whole session | hyperfine, `muzzle run -- /usr/bin/true` minus `/usr/bin/true` | published |
 | Comparison | `docker run --rm alpine true`; `limactl shell` (macOS) or Firecracker (Linux) | reported |
 | Added request latency | tunnel, intercept, intercept with substitution and scrubbing | p99 < 1 ms |
-| Idle rss | airlock's rss 5 s into a `sleep 30` agent | < 15 MB |
-| Workloads | `cargo build` and `npm ci` on offline fixtures, with and without airlock | reported |
+| Idle rss | muzzle's rss 5 s into a `sleep 30` agent | < 15 MB |
+| Workloads | `cargo build` and `npm ci` on offline fixtures, with and without muzzle | reported |
 | Fork storm (macOS) | 200 short-lived children | reported |
 
 ### Why the end-to-end number is larger
 
-The bar covers the part of start-up airlock controls. The end-to-end delta also counts costs any
+The bar covers the part of start-up muzzle controls. The end-to-end delta also counts costs any
 wrapper pays or that the design requires, measured on the Apple Silicon machine above:
 
 | Part | Time |
 |---|---|
-| Loading the airlock binary, over a trivial C program | about 1.0 ms, 0.5 ms of it Security.framework + CoreFoundation (upstream TLS verification, Keychain) |
+| Loading the muzzle binary, over a trivial C program | about 1.0 ms, 0.5 ms of it Security.framework + CoreFoundation (upstream TLS verification, Keychain) |
 | Home directory from the password database (`getpwuid`; `$HOME` is agent-influenced, so it isn't trusted) | 0.75–1.0 ms on macOS |
 | Pre-spawn setup (the bar) | about 1.2 ms |
 | Forking the agent and its sandboxed `exec`: a second process launch | about 1.5 ms |
@@ -67,13 +67,13 @@ numbers.
 | Added latency per request, p50 / p99: tunnel (bar p99 < 1 ms) | 0.014 / 0.000 ms | 0.050 / 0.037 ms | 0.033 / 0.046 ms |
 | … intercept | 0.017 / 0.019 ms | 0.039 / 0.043 ms | 0.038 / 0.100 ms |
 | … intercept with credential substitution and scrubbing | 0.126 / 0.144 ms | 0.142 / 0.153 ms | 0.144 / 0.227 ms |
-| Idle rss of the airlock process (bar < 15 MB) | 6.5 MB | | |
+| Idle rss of the muzzle process (bar < 15 MB) | 6.5 MB | | |
 
 On Linux 5.15 the largest single step is the sessions-directory `fsync` when the log is created
 (AUD-WR-006), about 0.57 ms on ext4 there; 5.15 is outside the reference (kernel ≥ 6.8). The cold
 figure is dominated by creating the session CA and the trust files, once per machine. Latency is
 the in-process harness `bench/latency.py` describes (10 000 keep-alive requests per mode); a p99
 of 0.000 means the proxied p99 fell within the direct run's noise. Each exec-delta figure is a
-difference of quantiles (through airlock's p95 minus the direct launch's p95), so a noisy direct
+difference of quantiles (through muzzle's p95 minus the direct launch's p95), so a noisy direct
 run can put the p95 delta under the p50 delta. Workloads, macOS: `cargo build` +1.9 %, `npm ci`
 +26.5 % (the npm figure varies run to run: 13.6–26.5 % across today's runs). The Docker and VM comparisons were skipped (no Docker or default Lima instance).

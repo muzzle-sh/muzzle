@@ -259,7 +259,7 @@ pub fn implicit_allows(creds: &[Credential]) -> Vec<(String, DomainPattern)> {
 }
 
 /// The startup-line fragment, e.g.
-/// `airlock: credentials: github → github.com, api.github.com`.
+/// `muzzle: credentials: github → github.com, api.github.com`.
 pub fn startup_line(creds: &[Credential]) -> Option<String> {
     if creds.is_empty() {
         return None;
@@ -278,7 +278,7 @@ pub fn startup_line(creds: &[Credential]) -> Option<String> {
             )
         })
         .collect();
-    Some(format!("airlock: credentials: {}", parts.join("; ")))
+    Some(format!("muzzle: credentials: {}", parts.join("; ")))
 }
 
 /// Whether `path`/`query` make a git smart-HTTP request.

@@ -184,7 +184,7 @@ pub fn frame(sigil: &str, body: &[String]) -> Vec<String> {
         .unwrap_or(0)
         .max(40)
         + 2;
-    let title = format!("─ airlock [{sigil}] ");
+    let title = format!("─ muzzle [{sigil}] ");
     let mut out = vec![format!(
         "┌{title}{}┐",
         "─".repeat(inner.saturating_sub(title.chars().count()))

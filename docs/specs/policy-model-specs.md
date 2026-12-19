@@ -4,21 +4,22 @@
 
 Terms used throughout:
 - **Suffix base of a section**: a domain that is a public suffix in that section of the compiled-in Public Suffix List, or that has public suffixes of that section beneath it without being one itself (e.g. `amazonaws.com`, under which `s3.amazonaws.com` is listed). A domain with suffixes of both sections beneath it counts as ICANN-section.
-- **Project layer**: policy loaded from the project's `airlock.toml`.
-- **Interactive**: stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set (CLI-INT-001). **Non-interactive** means not interactive. (Term owned by the CLI LLD.)
+- **Project layer**: policy loaded from the project's `muzzle.toml`.
+- **Interactive**: stdin is a terminal, stdout is a terminal, muzzle is in the terminal's foreground process group at start, and `--non-interactive` is not set (CLI-INT-001). **Non-interactive** means not interactive. (Term owned by the CLI LLD.)
 - **Protected paths** and **persistence paths**: the built-in categories in POL-PROT.
 
 ## Resolved Locations & Integrity
 
 - [x] **POL-LOC-001**: The system shall determine the user's home directory from the password-database entry for the current uid, and shall not read `$HOME` to locate any policy, trust, or audit file.
-- [x] **POL-LOC-002**: On both macOS and Linux, the system shall resolve the config dir as `$XDG_CONFIG_HOME/airlock` when `XDG_CONFIG_HOME` is set to an absolute path, and as `<home>/.config/airlock` otherwise.
-- [x] **POL-LOC-003**: On both macOS and Linux, the system shall resolve the state dir as `$XDG_STATE_HOME/airlock` when `XDG_STATE_HOME` is set to an absolute path, and as `<home>/.local/state/airlock` otherwise.
+- [x] **POL-LOC-002**: On both macOS and Linux, the system shall resolve the config dir as `$XDG_CONFIG_HOME/muzzle` when `XDG_CONFIG_HOME` is set to an absolute path, and as `<home>/.config/muzzle` otherwise.
+- [x] **POL-LOC-003**: On both macOS and Linux, the system shall resolve the state dir as `$XDG_STATE_HOME/muzzle` when `XDG_STATE_HOME` is set to an absolute path, and as `<home>/.local/state/muzzle` otherwise.
 - [x] **POL-LOC-004**: If the canonical config dir, state dir or cache dir lies inside `{project}`, inside `{tmp}`, or inside any path the resolved policy grants for writing, then the system shall abort session start with an error naming the directory.
-- [x] **POL-LOC-005**: Before loading policy, the system shall verify that each of the following is owned by the current uid, is not group- or world-writable, is not a symlink, and has the expected file type: the config dir, the state dir, the cache dir and its `trust/` subdirectory (if present), the user `config.toml` (if present), the trust store, and the configured managed bundle with its signature (if configured).
+- [x] **POL-LOC-005**: Before loading policy, the system shall verify that each of the following is owned by the current uid, is not world-writable, is not group-writable unless its group is the current user's private group (POL-LOC-009), is not a symlink, and has the expected file type: the config dir, the state dir, the cache dir and its `trust/` subdirectory (if present), the user `config.toml` (if present), the trust store, and the configured managed bundle with its signature (if configured).
 - [x] **POL-LOC-007**: The system shall create each directory it makes under the config, state and cache dirs, including missing parents, with mode `0700`, and each file it writes there with an explicit mode of `0600` or `0644`, so that its own writes pass POL-LOC-005 under any umask.
-- [x] **POL-LOC-006**: If any check in POL-LOC-005 fails, then the system shall abort session start with an error naming the file, its observed owner, mode and type, and the expected values.
+- [x] **POL-LOC-006**: If any check in POL-LOC-005 fails, then the system shall abort session start with an error naming the file, its observed owner, mode and type, and the expected values; when only the mode is wrong, the error shall also give the command that fixes it (`chmod go-w <path>`).
+- [x] **POL-LOC-009**: The system shall treat a group as the current user's private group only when it is the user's primary group in the password database, no other password-database entry has it as its primary group, and its member list names no user other than the current user. (Ubuntu's default per-user groups with umask `0002`; macOS's shared `staff` group never qualifies.)
 - [x] **POL-LOC-008**: The system shall normalize the home directory and the resolved config, state and cache dirs lexically, collapsing repeated separators and removing `.` components and a trailing separator, before using them in any path or policy rule.
-- [x] **POL-LOC-007**: On both macOS and Linux, the system shall resolve the cache dir as `$XDG_CACHE_HOME/airlock` when `XDG_CACHE_HOME` is set to an absolute path, and as `<home>/.cache/airlock` otherwise.
+- [x] **POL-LOC-007**: On both macOS and Linux, the system shall resolve the cache dir as `$XDG_CACHE_HOME/muzzle` when `XDG_CACHE_HOME` is set to an absolute path, and as `<home>/.cache/muzzle` otherwise.
 
 ## Providers
 
@@ -26,13 +27,22 @@ Terms used throughout:
 - [x] **POL-PROV-002**: The default provider list shall be, in order: built-in base, presets, managed signed file (only when configured), user config file, project file.
 - [x] **POL-PROV-003**: If any provider returns an error while loading, then the system shall abort session start.
 - [x] **POL-PROV-004**: The system shall record provenance for every rule in the resolved policy: provider id, source path or URI, and line and column.
-- [x] **POL-PROV-005**: Where no project `airlock.toml` exists and the CLI supplies a preset hint, the system shall apply that preset as though the built-in base layer had listed it in `extends`.
+- [x] **POL-PROV-005**: Where no project `muzzle.toml` exists and the CLI supplies a preset hint, the system shall apply that preset, followed by `registries` when the hint is an agent preset (CLI-PRE-009), as though the built-in base layer had listed them in `extends`.
 - [x] **POL-PROV-006**: Session options (`--non-interactive`, `--unsafe-no-kernel-sandbox`) shall not be represented in the resolved policy and shall not contribute to `policy_hash`.
-- [x] **POL-PROV-007**: The built-in base layer shall contain a credential-catalog entry (CRED) only when that entry's source environment variable is present in airlock's launching environment.
+- [x] **POL-PROV-007**: The built-in base layer shall contain a credential-catalog entry (CRED) only when that entry's source environment variable is present in muzzle's launching environment.
+
+## Legacy Name (airlock)
+
+muzzle was released as airlock (0.1.0 and 0.1.1). Its files must never be silently ignored where that would loosen policy, and never be readable by a sandboxed agent.
+
+- [x] **POL-LEG-001**: The built-in base layer shall declare as protected (`deny`) the legacy dirs `airlock` under the resolved XDG config, state and cache homes (the paths POL-LOC-002, POL-LOC-003 and POL-LOC-007 give with `airlock` in place of `muzzle`).
+- [x] **POL-LEG-002**: If the project root contains `airlock.toml` and no `muzzle.toml`, then the system shall refuse to load policy with an error saying to rename `airlock.toml` to `muzzle.toml`.
+- [x] **POL-LEG-003**: If the legacy user config (`config.toml` in the legacy config dir) exists and `<config dir>/config.toml` doesn't, then the system shall refuse to load policy with an error naming both paths and saying to move the file.
+- [x] **POL-LEG-004**: The project-root walk (POL-ROOT-001) shall also accept a directory containing `airlock.toml` as a marker, so POL-LEG-002 applies from subdirectories.
 
 ## Project Root Discovery
 
-- [x] **POL-ROOT-001**: When resolving the project root, the system shall walk upward from the canonical current directory and select the first directory that contains either `airlock.toml` or a `.git` entry (file or directory).
+- [x] **POL-ROOT-001**: When resolving the project root, the system shall walk upward from the canonical current directory and select the first directory that contains either `muzzle.toml` or a `.git` entry (file or directory).
 - [x] **POL-ROOT-002**: The project-root walk shall stop before the canonical home directory and at the filesystem root. If no marker was found, the system shall use the canonical current directory as the project root.
 - [x] **POL-ROOT-003**: If the selected project root equals the canonical home directory, equals `/`, or is an ancestor of the canonical home directory, then the system shall abort session start.
 
@@ -46,7 +56,7 @@ Terms used throughout:
 - [x] **POL-FILE-006**: If any policy file fails to parse or validate, then the system shall report the file path, line, column, and the violated rule, and shall abort session start.
 - [x] **POL-FILE-007**: Compiled-in presets shall contain neither `extends` nor `[[credentials]]`.
 - [x] **POL-FILE-008**: The system shall accept `[warnings]`, `[session]`, `[audit]` and `[gating] prompt_timeout` and `[terminal]` only in the user layer, `[env]` only in the user and managed layers, and `[ipc]` in every layer except the project layer. It shall reject them in any other layer.
-- [x] **POL-FILE-009**: The system shall require `[gating] prompt_timeout` to be an integer from 10 to 600, `[gating] git_hosts` entries to be exact hostnames, `network.unknown` to be `"prompt"` or `"deny"`, `[session] shutdown_grace` to be an integer from 0 to 30, `[audit] retention_days` to be at least 7, `[audit] retention_sessions` to be at least 20, `[audit] internal_domains` entries to follow the domain grammar, and `[ipc] posix_shm` to be a boolean.
+- [x] **POL-FILE-009**: The system shall require `[gating] prompt_timeout` to be an integer from 10 to 600, `[gating] git_hosts` entries to be exact hostnames, `[gating] push_repos` entries to be `host/path` globs with an exact hostname, `network.unknown` to be `"prompt"` or `"deny"`, `[session] shutdown_grace` to be an integer from 0 to 30, `[audit] retention_days` to be at least 7, `[audit] retention_sessions` to be at least 20, `[audit] internal_domains` entries to follow the domain grammar, and `[ipc] posix_shm` to be a boolean.
 
 ## Path Grammar
 
@@ -83,8 +93,8 @@ Terms used throughout:
 - [x] **POL-MERGE-006**: The system shall reject `deny` and `deny_write` entries located inside `{project}`.
 - [x] **POL-MERGE-007**: The system shall compute `policy_hash` as the SHA-256 of a canonical serialization of the resolved policy.
 - [x] **POL-MERGE-008**: The resolved policy shall not change during a session. Changes to any policy source made while a session runs shall not affect that session.
-- [x] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
-- [x] **POL-MERGE-010**: The system shall resolve `network.unknown` to `"deny"` if any layer sets `"deny"`, and to `"prompt"` otherwise.
+- [x] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[gating] push_repos`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
+- [x] **POL-MERGE-010**: The system shall resolve `network.unknown` to `"prompt"` only when some layer sets `"prompt"` and no layer sets `"deny"`, and to `"deny"` otherwise.
 - [x] **POL-MERGE-011**: The system shall resolve `[ipc] posix_shm` to `true` if any layer sets it to `true`, and to `false` otherwise.
 - [x] **POL-MERGE-013**: The system shall resolve `[terminal] new_ptys` to `true` if the user layer sets it to `true`, and to `false` otherwise.
 
@@ -97,8 +107,8 @@ Terms used throughout:
 
 ## Project Policy Trust
 
-- [x] **POL-TRUST-001**: The system shall keep the trust store under `<state dir>/trust/`, with at most one entry per (canonical project root, `airlock.toml`). Each entry holds the SHA-256 of the trusted bytes and a snapshot of those bytes. Each entry shall be replaced atomically (temp file and rename), so concurrent sessions never read a partial entry.
-- [x] **POL-TRUST-002**: When loading the project file, the system shall open `airlock.toml` without following symlinks, and shall abort session start unless it is a regular file of at most 256 KiB.
+- [x] **POL-TRUST-001**: The system shall keep the trust store under `<state dir>/trust/`, with at most one entry per (canonical project root, `muzzle.toml`). Each entry holds the SHA-256 of the trusted bytes and a snapshot of those bytes. Each entry shall be replaced atomically (temp file and rename), so concurrent sessions never read a partial entry.
+- [x] **POL-TRUST-002**: When loading the project file, the system shall open `muzzle.toml` without following symlinks, and shall abort session start unless it is a regular file of at most 256 KiB.
 - [x] **POL-TRUST-003**: When loading the project file, the system shall read its bytes once and use those same bytes for review display, hashing and parsing.
 - [x] **POL-TRUST-004**: When the project file's SHA-256 equals its trust entry's hash, the system shall load the project layer without prompting.
 - [x] **POL-TRUST-005**: When the project file has no trust entry or its hash differs from the entry, and the session is interactive, the system shall show the developer, then ask for approval:
@@ -107,13 +117,13 @@ Terms used throughout:
 
   On approval it shall replace the trust entry and load the layer. On refusal it shall abort session start.
 - [x] **POL-TRUST-006**: When showing a project file or diff for review, the system shall display non-ASCII, control, bidi-override and zero-width characters as visible escapes, and flag them.
-- [x] **POL-TRUST-007**: When a trust entry exists for the project but `airlock.toml` is absent, and the session is interactive, the system shall ask the developer to confirm removal of the project layer. On confirmation it shall delete the entry and continue. On refusal it shall abort session start.
-- [x] **POL-TRUST-008**: If project-policy review (POL-TRUST-005 or POL-TRUST-007) is required while the session is non-interactive, then the system shall abort session start with an error naming `airlock policy trust`.
+- [x] **POL-TRUST-007**: When a trust entry exists for the project but `muzzle.toml` is absent, and the session is interactive, the system shall ask the developer to confirm removal of the project layer. On confirmation it shall delete the entry and continue. On refusal it shall abort session start.
+- [x] **POL-TRUST-008**: If project-policy review (POL-TRUST-005 or POL-TRUST-007) is required while the session is non-interactive, then the system shall abort session start with an error naming `muzzle policy trust`.
 - [x] **POL-TRUST-009**: The system shall canonicalize the paths of every layer only after the project layer has passed the trust gate and after the CLI's seed step (CLI-SEED-001) has run.
 - [x] **POL-TRUST-010**: When a new version of a project file is approved, the system shall replace the previous trust entry so that no earlier version remains trusted.
 - [x] **POL-TRUST-011**: When a project file is approved in a git checkout, the system shall also replace the repository trust entry keyed by the canonical git common dir. When no project entry matches, the system shall trust a project file whose bytes equal the repository entry's snapshot.
 - [x] **POL-TRUST-012**: The system shall treat a project root as a checkout of a repository only when `{project}/.git` is a directory (common dir: itself) or a file naming a gitdir under `<common dir>/worktrees/` whose `gitdir` file names `{project}/.git`. Otherwise no repository entry shall be read or written.
-- [x] **POL-TRUST-013**: Where `--trust-policy <sha256>` is given, the system shall trust the project file for that session when its SHA-256 equals the value, without review and without writing the trust store, and shall otherwise abort session start, including when there is no `airlock.toml`, with an error naming the file's actual hash.
+- [x] **POL-TRUST-013**: Where `--trust-policy <sha256>` is given, the system shall trust the project file for that session when its SHA-256 equals the value, without review and without writing the trust store, and shall otherwise abort session start, including when there is no `muzzle.toml`, with an error naming the file's actual hash.
 
 ## Project-Layer Restrictions
 
@@ -137,17 +147,17 @@ Terms used throughout:
 
 ## Persisting Policy Writes
 
-- [x] **POL-PERSIST-001**: When writing `airlock.toml` (break-glass permanent allowlist, or `airlock init`), the system shall first verify one of two conditions. Either the file's current SHA-256 equals the project's trust entry, or the file is absent and no trust entry exists.
-- [x] **POL-PERSIST-002**: If the verification in POL-PERSIST-001 fails, then the system shall not modify `airlock.toml`. It shall return a refusal carrying the diff against the trusted snapshot, and record a `policy.persisted` audit event with outcome `refused_untrusted_change`.
-- [x] **POL-PERSIST-003**: When writing `airlock.toml`, the system shall take these steps:
+- [x] **POL-PERSIST-001**: When writing `muzzle.toml` (break-glass permanent allowlist, or `muzzle init`), the system shall first verify one of two conditions. Either the file's current SHA-256 equals the project's trust entry, or the file is absent and no trust entry exists.
+- [x] **POL-PERSIST-002**: If the verification in POL-PERSIST-001 fails, then the system shall not modify `muzzle.toml`. It shall return a refusal carrying the diff against the trusted snapshot, and record a `policy.persisted` audit event with outcome `refused_untrusted_change`.
+- [x] **POL-PERSIST-003**: When writing `muzzle.toml`, the system shall take these steps:
   1. open the project root as a directory without following symlinks, and verify its device and inode match the session's `{project}`;
   2. create a randomly named temp file in it, exclusively, without following symlinks, with mode `0600`;
   3. write and `fsync` the temp file;
-  4. rename it over `airlock.toml`;
+  4. rename it over `muzzle.toml`;
   5. `fsync` the directory.
-- [x] **POL-PERSIST-004**: When editing an existing `airlock.toml`, the system shall preserve existing comments, key order, formatting and line endings (LF or CRLF) outside the changed entry, whether `network.allow` is in a `[network]` table, a multi-line array or an inline table.
-- [x] **POL-PERSIST-005**: After writing `airlock.toml`, the system shall replace the project's trust entry with the new content's hash and snapshot, and record a `policy.persisted` audit event.
-- [x] **POL-PERSIST-006**: When the writer creates `airlock.toml` during a session that applied a preset hint, the new file shall contain `extends` listing that preset.
+- [x] **POL-PERSIST-004**: When editing an existing `muzzle.toml`, the system shall preserve existing comments, key order, formatting and line endings (LF or CRLF) outside the changed entry, whether `network.allow` is in a `[network]` table, a multi-line array or an inline table.
+- [x] **POL-PERSIST-005**: After writing `muzzle.toml`, the system shall replace the project's trust entry with the new content's hash and snapshot, and record a `policy.persisted` audit event.
+- [x] **POL-PERSIST-006**: When the writer creates `muzzle.toml` during a session that applied a preset hint, the new file shall contain `extends` listing the presets the hint applied (POL-PROV-005), in the same order.
 
 ## Performance
 

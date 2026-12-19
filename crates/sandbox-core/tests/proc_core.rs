@@ -2,7 +2,7 @@
 //! Platform tracking (PROC-TRACK, PROC-STOP-005/006/007) is tested in the platform crates.
 //!
 //! Runs on the main thread, one test at a time (custom harness): `spawn` must fork from the main
-//! thread. Agents are this binary re-executed as a probe (see `airlock-testkit`).
+//! thread. Agents are this binary re-executed as a probe (see `muzzle-testkit`).
 
 use std::ffi::{CString, OsStr, OsString};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
-use airlock_testkit::{Trial, probe_argv, read_results};
+use muzzle_testkit::{Trial, probe_argv, read_results};
 use sandbox_core::audit::EventType;
 use sandbox_core::proc::Pid;
 use sandbox_core::proc::env::{EnvSource, build_agent_env, scrub_initial_environ};
@@ -78,8 +78,8 @@ fn probe_cmd(script: &str, out: &Path) -> Command {
         program: argv[0].clone(),
         argv,
         env: vec![
-            c("AIRLOCK_PROBE=1"),
-            c(format!("AIRLOCK_PROBE_OUT={}", out.display())),
+            c("MUZZLE_PROBE=1"),
+            c(format!("MUZZLE_PROBE_OUT={}", out.display())),
         ],
         cwd: None,
     }
@@ -652,7 +652,7 @@ fn spawn_009_agent_environment_composition() {
     let contrib = vec![
         (
             EnvSource::Cli,
-            "AIRLOCK_SESSION".to_string(),
+            "MUZZLE_SESSION".to_string(),
             "01J".to_string(),
         ),
         (
@@ -663,7 +663,7 @@ fn spawn_009_agent_environment_composition() {
         (
             EnvSource::Credentials,
             "GITHUB_TOKEN".to_string(),
-            "airlock-ph-1".to_string(),
+            "muzzle-ph-1".to_string(),
         ),
         (
             EnvSource::Platform,
@@ -680,7 +680,7 @@ fn spawn_009_agent_environment_composition() {
     assert_eq!(get("PATH").as_deref(), Some("/usr/bin"));
     assert_eq!(
         get("GITHUB_TOKEN").as_deref(),
-        Some("airlock-ph-1"),
+        Some("muzzle-ph-1"),
         "stripped, then the broker's placeholder"
     );
     assert_eq!(
@@ -692,7 +692,7 @@ fn spawn_009_agent_environment_composition() {
         get("HTTPS_PROXY").as_deref(),
         Some("http://u:t@127.0.0.1:1")
     );
-    assert_eq!(get("AIRLOCK_SESSION").as_deref(), Some("01J"));
+    assert_eq!(get("MUZZLE_SESSION").as_deref(), Some("01J"));
     assert_eq!(
         env.iter().filter(|(k, _)| k == "TMPDIR").count(),
         1,
@@ -713,7 +713,7 @@ fn spawn_009_agent_environment_composition() {
             "LANG",
             "HTTPS_PROXY",
             "GITHUB_TOKEN",
-            "AIRLOCK_SESSION"
+            "MUZZLE_SESSION"
         ]
     );
 }
@@ -917,10 +917,10 @@ fn pty_003_pause_at_ground_state_buffers_then_resume_flushes() {
         "paused output must not reach the developer"
     );
     assert_eq!(a.relay.buffered(), 6);
-    a.relay.overlay_write(b"[airlock prompt]").unwrap();
+    a.relay.overlay_write(b"[muzzle prompt]").unwrap();
     assert_eq!(
         read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)),
-        b"[airlock prompt]"
+        b"[muzzle prompt]"
     );
     write_all(a.dev.master.as_raw_fd(), b"y");
     let mut b = [0u8; 8];
@@ -1149,7 +1149,7 @@ fn pty_007_suspend_restores_forwards_and_stops() {
     drop(w);
     let mut st = 0;
     assert_eq!(unsafe { libc::waitpid(pid, &mut st, libc::WUNTRACED) }, pid);
-    assert!(libc::WIFSTOPPED(st), "airlock must stop itself");
+    assert!(libc::WIFSTOPPED(st), "muzzle must stop itself");
     assert_eq!(
         lflag(fd),
         before.c_lflag & !libc::PENDIN,
@@ -1456,7 +1456,7 @@ fn exit_002_signal_death_is_reraised() {
         libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGTERM,
         "status {st}"
     );
-    // Even when airlock had the signal ignored or blocked.
+    // Even when muzzle had the signal ignored or blocked.
     let st = in_fork(|| {
         block_supervisor_signals().unwrap();
         unsafe { libc::signal(libc::SIGQUIT, libc::SIG_IGN) };
@@ -1466,7 +1466,7 @@ fn exit_002_signal_death_is_reraised() {
         libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGQUIT,
         "status {st}"
     );
-    // A signal whose default action is to ignore: airlock survives the raise, exits 128 + s.
+    // A signal whose default action is to ignore: muzzle survives the raise, exits 128 + s.
     let st = in_fork(|| exit_with(&plan_exit(&AgentOutcome::Signaled(libc::SIGWINCH))));
     assert_eq!(exited(st), Some(128 + libc::SIGWINCH), "status {st}");
 }
@@ -1580,7 +1580,7 @@ fn main() {
         std::thread::sleep(Duration::from_secs(10));
         std::process::exit(0);
     }
-    airlock_testkit::main(vec![
+    muzzle_testkit::main(vec![
         t(
             "spawn_001_signals_blocked_before_threads_and_inherited",
             spawn_001_signals_blocked_before_threads_and_inherited,
@@ -1729,10 +1729,10 @@ fn main() {
     ])
 }
 
-/// CI's hosted runners aren't the reference hardware: `AIRLOCK_PERF_RELAX=N` multiplies the
+/// CI's hosted runners aren't the reference hardware: `MUZZLE_PERF_RELAX=N` multiplies the
 /// budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
 fn relax(d: Duration) -> Duration {
-    d * std::env::var("AIRLOCK_PERF_RELAX")
+    d * std::env::var("MUZZLE_PERF_RELAX")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1u32)

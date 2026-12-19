@@ -7,7 +7,7 @@ use sandbox_core::policy::EnvSnapshot;
 pub const LOOPBACK_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
 pub fn proxy_url(token: &str, port: u16) -> String {
-    format!("http://airlock:{token}@127.0.0.1:{port}")
+    format!("http://muzzle:{token}@127.0.0.1:{port}")
 }
 
 const PROXY_VARS: &[&str] = &[
@@ -38,7 +38,8 @@ const BUNDLE_VARS: &[&str] = &[
 ];
 
 /// Variables to set (`Some`) or remove (`None`). `git_config` are extra `GIT_CONFIG_*`
-/// entries (the SSH rewrites), appended after `http.proxy`.
+/// entries (the SSH rewrites), appended after `http.proxy`. `loopback_via_proxy` (macOS) empties
+/// `NO_PROXY`, so loopback HTTP reaches the proxy (EGR-REQ-010).
 // @spec EGR-ENV-001, EGR-ENV-002, EGR-ENV-003, EGR-ENV-004, EGR-ENV-005
 pub fn agent_env(
     token: &str,
@@ -46,6 +47,7 @@ pub fn agent_env(
     trust_dir: &Path,
     inherited: &EnvSnapshot,
     git_config: &[(String, String)],
+    loopback_via_proxy: bool,
 ) -> Vec<(String, Option<String>)> {
     let url = proxy_url(token, port);
     let mut out: Vec<(String, Option<String>)> = PROXY_VARS
@@ -53,7 +55,12 @@ pub fn agent_env(
         .map(|k| (k.to_string(), Some(url.clone())))
         .collect();
     for k in ["NO_PROXY", "no_proxy", "npm_config_noproxy"] {
-        out.push((k.into(), Some(LOOPBACK_NO_PROXY.into())));
+        let v = if loopback_via_proxy {
+            ""
+        } else {
+            LOOPBACK_NO_PROXY
+        };
+        out.push((k.into(), Some(v.into())));
     }
     out.push(("NODE_USE_ENV_PROXY".into(), Some("1".into())));
     let bundle = trust_dir.join("bundle.pem").display().to_string();

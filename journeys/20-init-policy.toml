@@ -1,37 +1,37 @@
-# airlock init and policy explain, as a new user meets them.
+# muzzle init and policy explain, as a new user meets them.
 
 [[journey]]
 name = "init: shows the proposal first, asks once, Enter means no"
 setup = ["mkdir -p ~/p && cd ~/p && git init -q && touch Cargo.toml"]
 steps = [
-  { run = "cd ~/p && airlock init" },
+  { run = "cd ~/p && muzzle init" },
   { expect = "Proposed" },
   { expect = "extends" },
-  { expect = "Write airlock.toml? [y/N] " },
+  { expect = "Write muzzle.toml? [y/N] " },
   { send = "\r" },
   { expect = "Not written." },
   { exit = 1 },
   { lacks = "[y/N] [y/N]" },
-  { sh = "test ! -e ~/p/airlock.toml" },
+  { sh = "test ! -e ~/p/muzzle.toml" },
 ]
 
 [[journey]]
 name = "init: y writes it, the next run doesn't ask to trust it, explain is short"
 setup = ["mkdir -p ~/p && cd ~/p && git init -q && touch package.json"]
 steps = [
-  { run = "cd ~/p && airlock init" },
-  { expect = "Write airlock.toml? [y/N] " },
+  { run = "cd ~/p && muzzle init" },
+  { expect = "Write muzzle.toml? [y/N] " },
   { send = "y\r" },
   { expect = "Wrote" },
-  { expect = "Next: airlock run -- claude" },
+  { expect = "Next: muzzle run -- claude" },
   { exit = 0 },
   { lacks = "seeded" },
-  { run = "cd ~/p && airlock policy explain" },
-  { expect = "airlock.toml: trusted; presets: claude-code, node" },
+  { run = "cd ~/p && muzzle policy explain" },
+  { expect = "muzzle.toml: trusted; presets: claude-code, registries, node" },
   { expect = "Asks you first: push to main" },
-  { expect = "Every rule and where it comes from: airlock policy explain --all" },
+  { expect = "Every rule and where it comes from: muzzle policy explain --all" },
   { exit = 0 },
-  { run = "cd ~/p && airlock run -- sh -c 'echo inside'" },
+  { run = "cd ~/p && muzzle run -- sh -c 'echo inside'" },
   { expect = "inside" },
   { exit = 0 },
   { lacks = "Trust this file?" },
@@ -41,21 +41,21 @@ steps = [
 name = "init: n and Ctrl-C write nothing; --yes writes without asking; a second init points to explain"
 setup = ["mkdir -p ~/p && cd ~/p && git init -q"]
 steps = [
-  { run = "cd ~/p && airlock init" },
-  { expect = "Write airlock.toml? [y/N] " },
+  { run = "cd ~/p && muzzle init" },
+  { expect = "Write muzzle.toml? [y/N] " },
   { send = "n\r" },
   { exit = 1 },
-  { run = "cd ~/p && airlock init" },
-  { expect = "Write airlock.toml? [y/N] " },
+  { run = "cd ~/p && muzzle init" },
+  { expect = "Write muzzle.toml? [y/N] " },
   { send = "\u0003" },
   { exit = 130 },
-  { sh = "test ! -e ~/p/airlock.toml" },
-  { run = "cd ~/p && airlock init --yes" },
+  { sh = "test ! -e ~/p/muzzle.toml" },
+  { run = "cd ~/p && muzzle init --yes" },
   { expect = "Wrote" },
   { exit = 0 },
   { lacks = "[y/N]" },
-  { run = "cd ~/p && airlock init" },
-  { expect = "airlock policy explain" },
+  { run = "cd ~/p && muzzle init" },
+  { expect = "muzzle policy explain" },
   { exit = 1 },
 ]
 
@@ -63,25 +63,25 @@ steps = [
 name = "init without a terminal prints the proposal and how to write it"
 setup = ["mkdir -p ~/p && cd ~/p && git init -q"]
 steps = [
-  { run = "cd ~/p && airlock init </dev/null | cat" },
+  { run = "cd ~/p && muzzle init </dev/null | cat" },
   { expect = "Proposed" },
-  { expect = "run airlock init --yes" },
+  { expect = "run muzzle init --yes" },
   { exit = 0 },
-  { sh = "test ! -e ~/p/airlock.toml" },
+  { sh = "test ! -e ~/p/muzzle.toml" },
 ]
 
 [[journey]]
-name = "a changed airlock.toml: explain says pending, the run asks to trust it, unattended stops with 125"
-setup = ["mkdir -p ~/p && cd ~/p && git init -q && airlock init --yes >/dev/null && printf '[network]\\nallow = [\"api.example.com\"]\\n' >> airlock.toml"]
+name = "a changed muzzle.toml: explain says pending, the run asks to trust it, unattended stops with 125"
+setup = ["mkdir -p ~/p && cd ~/p && git init -q && muzzle init --yes >/dev/null && printf '[network]\\nallow = [\"api.example.com\"]\\n' >> muzzle.toml"]
 steps = [
-  { run = "cd ~/p && airlock policy explain" },
+  { run = "cd ~/p && muzzle policy explain" },
   { expect = "pending review" },
   { expect = "NOT applied" },
   { exit = 0 },
-  { run = "cd ~/p && airlock run --non-interactive -- true" },
-  { expect = "airlock policy trust" },
+  { run = "cd ~/p && muzzle run --non-interactive -- true" },
+  { expect = "muzzle policy trust" },
   { exit = 125 },
-  { run = "cd ~/p && airlock run -- sh -c 'echo trusted-run'" },
+  { run = "cd ~/p && muzzle run -- sh -c 'echo trusted-run'" },
   { expect = "api.example.com" },
   { expect = "Trust this file? [y/N]" },
   { send = "y\r" },
@@ -90,24 +90,24 @@ steps = [
 ]
 
 [[journey]]
-name = "policy explain with no airlock.toml, and --all"
+name = "policy explain with no muzzle.toml, and --all"
 setup = ["mkdir -p ~/p && cd ~/p && git init -q"]
 steps = [
-  { run = "cd ~/p && airlock policy explain" },
-  { expect = "airlock.toml: none" },
+  { run = "cd ~/p && muzzle policy explain" },
+  { expect = "muzzle.toml: none" },
   { expect = "Sealed, never readable: ~/.ssh" },
   { exit = 0 },
-  { run = "cd ~/p && airlock policy explain --all" },
+  { run = "cd ~/p && muzzle policy explain --all" },
   { expect = "[builtin" },
   { exit = 0 },
 ]
 
 [[journey]]
-name = "right after installing, airlock doctor in the home folder says airlock is set up"
+name = "right after installing, muzzle doctor in the home folder says muzzle is set up"
 steps = [
-  { run = "cd ~ && airlock doctor" },
+  { run = "cd ~ && muzzle doctor" },
   { expect = "Project: none here" },
-  { expect = "airlock is set up. cd into a project folder to start a session there." },
+  { expect = "muzzle is set up. cd into a project folder to start a session there." },
   { exit = 1 },
   { lacks = "fix the items above" },
 ]

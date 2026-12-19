@@ -1,5 +1,5 @@
 """End-to-end delta to the agent's exec (REL-BENCH-002): launch time to the probe's own clock
-stamp, through `airlock run` and directly, 50 runs each after 3 warm-ups. Prints p50 p95 in ms."""
+stamp, through `muzzle run` and directly, 50 runs each after 3 warm-ups. Prints p50 p95 in ms."""
 import os
 import subprocess
 import sys
@@ -17,9 +17,9 @@ def stamps(cmd):
 
 
 def main():
-    airlock, probe = sys.argv[1], sys.argv[2]
+    muzzle, probe = sys.argv[1], sys.argv[2]
     direct = stamps([probe])
-    wrapped = stamps([airlock, "run", "--non-interactive", "--quiet", "--", probe])
+    wrapped = stamps([muzzle, "run", "--non-interactive", "--quiet", "--", probe])
     pick = lambda v, q: v[min(len(v) - 1, int(q * len(v)))]
     print(f"{pick(wrapped, 0.5) - pick(direct, 0.5):.3f} {pick(wrapped, 0.95) - pick(direct, 0.95):.3f}")
 

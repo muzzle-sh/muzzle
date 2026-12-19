@@ -1,12 +1,12 @@
-# airlock Corporate Contributor License Agreement
+# muzzle Corporate Contributor License Agreement
 
-Thank you for your interest in contributing to airlock. To clarify the intellectual property license granted with Contributions from any person or entity, the Project must have a Contributor License Agreement (CLA) on file that has been signed by each Contributor, indicating agreement to the license terms below. This license is for your protection as a Contributor as well as the protection of the Project and its users; it does not change your rights to use your own Contributions for any other purpose.
+Thank you for your interest in contributing to muzzle. To clarify the intellectual property license granted with Contributions from any person or entity, the Project must have a Contributor License Agreement (CLA) on file that has been signed by each Contributor, indicating agreement to the license terms below. This license is for your protection as a Contributor as well as the protection of the Project and its users; it does not change your rights to use your own Contributions for any other purpose.
 
 This version of the Agreement allows an entity (the "Corporation") to submit Contributions to the Project, to authorize Contributions submitted by its designated employees to the Project, and to grant copyright and patent licenses thereto.
 
 **How to sign:** an authorized signatory of the Corporation opens a private security advisory on the repository titled "Corporate CLA" (so no contact details become public), stating the Corporation's name, the signatory's name and title, a point of contact, and Schedule A (the GitHub accounts of the designated employees). The maintainers confirm, and the designated employees' pull requests then pass the CLA check.
 
-In this Agreement, "the Project" means the maintainers of the airlock project (`github.com/airlock-sh/airlock`), acting for the project, and their successors in that role.
+In this Agreement, "the Project" means the maintainers of the muzzle project (`github.com/muzzle-sh/muzzle`), acting for the project, and their successors in that role.
 
 You accept and agree to the following terms and conditions for Your present and future Contributions submitted to the Project. Except for the license granted herein to the Project and recipients of software distributed by the Project, You reserve all right, title, and interest in and to Your Contributions.
 

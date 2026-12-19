@@ -434,11 +434,11 @@ impl State {
         if required {
             self.shared.degraded.store(true, Ordering::SeqCst);
             self.notice(format!(
-                "airlock: audit sink \"{id}\" failed ({reason}); {lost} queued audit records were not persisted to it. \
+                "muzzle: audit sink \"{id}\" failed ({reason}); {lost} queued audit records were not persisted to it. \
                  The session is degraded: new network connections, credential injection and gated actions are denied until it ends."
             ));
         } else {
-            self.notice(format!("airlock: optional audit sink \"{id}\" failed ({reason}) and was disabled; {lost} records were not persisted to it."));
+            self.notice(format!("muzzle: optional audit sink \"{id}\" failed ({reason}) and was disabled; {lost} records were not persisted to it."));
         }
         let data = json!({"sink": id, "required": required, "reason": reason, "lost": lost.to_string(), "degraded": required});
         Event {
@@ -475,7 +475,7 @@ impl State {
         if n > self.timeouts_noted {
             if self.timeouts_noted == 0 {
                 self.notice(
-                    "airlock: the audit queue stayed full; the session is degraded: new network connections, credential injection and gated actions are denied until it ends.".into(),
+                    "muzzle: the audit queue stayed full; the session is degraded: new network connections, credential injection and gated actions are denied until it ends.".into(),
                 );
                 let data = json!({"sink": "queue", "required": true, "reason": "enqueue_timeout", "degraded": true});
                 self.close_run();
@@ -529,7 +529,7 @@ impl State {
                     failed = true;
                 }
                 self.notice(format!(
-                    "airlock: failed to seal the audit log in sink \"{id}\": {}",
+                    "muzzle: failed to seal the audit log in sink \"{id}\": {}",
                     e.message
                 ));
             }
@@ -538,7 +538,7 @@ impl State {
             // The local log itself sealed; the failure was in another required sink.
         } else if !self.sinks[0].live {
             self.notice(format!(
-                "airlock: the audit log for session {} could not be sealed",
+                "muzzle: the audit log for session {} could not be sealed",
                 self.session_id
             ));
         }
@@ -558,13 +558,13 @@ impl State {
         };
         if let Err(e) = append_index(&self.sessions_dir, &entry) {
             self.notice(format!(
-                "airlock: could not record the session in the index: {}",
+                "muzzle: could not record the session in the index: {}",
                 e.message
             ));
         }
         let anchor_line = (status != SealStatus::SealFailed).then(|| {
             format!(
-                "airlock: session {} sealed {}",
+                "muzzle: session {} sealed {}",
                 self.session_id,
                 &hex::encode(r.hash)[..16]
             )
@@ -734,7 +734,7 @@ impl AuditWriter {
             let limit = cfg.watchdog;
             let poll = (limit / 8).clamp(Duration::from_millis(1), Duration::from_millis(25));
             thread::Builder::new()
-                .name("airlock-audit-watchdog".into())
+                .name("muzzle-audit-watchdog".into())
                 .spawn(move || {
                     while !watch.stop.load(Ordering::SeqCst) {
                         // Parked rather than asleep, so stopping unparks it at once and the
@@ -754,7 +754,7 @@ impl AuditWriter {
                 })?
         };
         let thread = thread::Builder::new()
-            .name("airlock-audit-writer".into())
+            .name("muzzle-audit-writer".into())
             .spawn(move || st.run(rx))
             .map_err(|e| AuditError {
                 message: e.to_string(),

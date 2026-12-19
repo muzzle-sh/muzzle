@@ -1,4 +1,4 @@
-//! End-user journeys (REL-JOUR, REL LLD *End-User Journeys*): drive the installed `airlock` from
+//! End-user journeys (REL-JOUR, REL LLD *End-User Journeys*): drive the installed `muzzle` from
 //! a terminal as a brand-new OS user, inside a throwaway VM, and check what the user sees.
 //!
 //! A journey file (`journeys/*.toml`) holds `[[journey]]` tables:
@@ -10,12 +10,12 @@
 //! env = { GITHUB_TOKEN = "…" }         # added to the user's login environment
 //! setup = ["git clone … ~/my-project"] # run as the user, no terminal, must succeed
 //! steps = [
-//!   { run = "cd ~/my-project && airlock run -- claude", cols = 100 },
+//!   { run = "cd ~/my-project && muzzle run -- claude", cols = 100 },
 //!   { expect = "Sign in now? [Y/n]" },
 //!   { send = "\r" },
 //!   { exit = 0 },
 //!   { lacks = "sk-ant-oat01-" },
-//!   { sh = "airlock secret list", has = "claude-oauth" },
+//!   { sh = "muzzle secret list", has = "claude-oauth" },
 //!   { root = "…" },
 //! ]
 //! ```
@@ -28,10 +28,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-pub const MARKER: &str = "/etc/airlock-journey-vm";
+pub const MARKER: &str = "/etc/muzzle-journey-vm";
 /// Give each journey the stand-in GitHub's repository as new: one commit on `main`.
-const RESET_REPO: &str = "R=/var/airlock-journeys/git/journey; W=$(mktemp -d) && rm -rf $R/demo.git && mkdir -p $R && \
-    git -C $W init -q -b main && printf '# demo\\n\\nA tiny project for airlock journeys. Teh quick brown fox.\\n' > $W/README.md && \
+const RESET_REPO: &str = "R=/var/muzzle-journeys/git/journey; W=$(mktemp -d) && rm -rf $R/demo.git && mkdir -p $R && \
+    git -C $W init -q -b main && printf '# demo\\n\\nA tiny project for muzzle journeys. Teh quick brown fox.\\n' > $W/README.md && \
     git -C $W add . && git -C $W -c user.name=Journey -c user.email=j@example.invalid commit -qm initial && \
     git clone -q --bare $W $R/demo.git && git -C $R/demo.git config http.receivepack true && rm -rf $W";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -349,9 +349,9 @@ fn user_env(u: &User, extra: &[(String, String)]) -> Vec<(String, String)> {
     ];
     // Where the system trust store can't take the stand-in GitHub's CA (macOS, headless), the
     // user's environment names it, as on a machine behind a corporate TLS proxy.
-    if Path::new("/var/airlock-journeys/ca-env").exists() {
+    if Path::new("/var/muzzle-journeys/ca-env").exists() {
         for k in ["SSL_CERT_FILE", "GIT_SSL_CAINFO"] {
-            v.push((k.to_string(), "/var/airlock-journeys/ca.pem".to_string()));
+            v.push((k.to_string(), "/var/muzzle-journeys/ca.pem".to_string()));
         }
     }
     v.extend(extra.iter().cloned());
@@ -364,7 +364,7 @@ fn as_user(cmd: &mut Command, u: &User, env: &[(String, String)]) {
         cmd.env(k, v);
     }
     let (uid, gid) = (u.uid, u.gid);
-    // The umask many Linux systems give users (user private groups): airlock's own files must
+    // The umask many Linux systems give users (user private groups): muzzle's own files must
     // still pass its integrity checks (POL-LOC-007).
     // SAFETY: umask is async-signal-safe.
     unsafe {
@@ -556,7 +556,7 @@ impl Term {
     }
 
     pub fn send(&mut self, text: &str) -> Result<(), String> {
-        // A person reads before typing. airlock also ignores keys for 400 ms after drawing an
+        // A person reads before typing. muzzle also ignores keys for 400 ms after drawing an
         // approval prompt (GATE-UI-006), so typing sooner would be lost by design.
         let end = Instant::now() + Duration::from_millis(600);
         while Instant::now() < end {
@@ -646,7 +646,7 @@ pub fn run_one(j: &Journey, name: &str, before_each: &str) -> Outcome {
         let (code, out) = run_as(
             &u,
             &[],
-            "mkdir -p ~/.local/bin && cp /usr/local/share/airlock-journeys/agents/* ~/.local/bin/ && chmod +x ~/.local/bin/*",
+            "mkdir -p ~/.local/bin && cp /usr/local/share/muzzle-journeys/agents/* ~/.local/bin/ && chmod +x ~/.local/bin/*",
         )?;
         if code != 0 {
             return Err(format!("installing the agent scripts failed: {out}"));
@@ -655,7 +655,7 @@ pub fn run_one(j: &Journey, name: &str, before_each: &str) -> Outcome {
             run_as(
                 &u,
                 &[],
-                "mkdir -p ~/.local/state/airlock && chmod 700 ~/.local/state ~/.local/state/airlock && touch ~/.local/state/airlock/setup-declined-ca",
+                "mkdir -p ~/.local/state/muzzle && chmod 700 ~/.local/state ~/.local/state/muzzle && touch ~/.local/state/muzzle/setup-declined-ca",
             )?;
         }
         for s in &j.setup {
@@ -819,9 +819,9 @@ pub fn run_suite(repo: &Path, only: Option<&str>) -> i32 {
         }
     }
     let before_each = format!(
-        "install -m 0755 /usr/local/libexec/airlock-release /usr/local/bin/airlock && \
-         install -d -m 0755 /usr/local/share/airlock-journeys && \
-         cp -R {}/agents /usr/local/share/airlock-journeys/ && chmod -R a+rX /usr/local/share/airlock-journeys &&          {RESET_REPO}",
+        "install -m 0755 /usr/local/libexec/muzzle-release /usr/local/bin/muzzle && \
+         install -d -m 0755 /usr/local/share/muzzle-journeys && \
+         cp -R {}/agents /usr/local/share/muzzle-journeys/ && chmod -R a+rX /usr/local/share/muzzle-journeys &&          {RESET_REPO}",
         dir.display()
     );
     let mut failed = 0;

@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Per-request latency for `make bench` (REL-BENCH-002).
 
-Usage: latency.py <tunnel|intercept|intercept_scrub> <airlock> <workdir>
+Usage: latency.py <tunnel|intercept|intercept_scrub> <muzzle> <workdir>
 
-Runs the `latency` example of the egress crate (crates/egress/examples/latency.rs): airlock's
+Runs the `latency` example of the egress crate (crates/egress/examples/latency.rs): muzzle's
 real proxy, CA, credential substitution and response scrubber, in-process, against a local TLS
-fixture, 10 000 keep-alive requests per mode. A run of the airlock binary can't reach a local
+fixture, 10 000 keep-alive requests per mode. A run of the muzzle binary can't reach a local
 fixture: the proxy refuses loopback destinations (EGR-REQ-006) by design. Prints the JSON
 fragment `"<mode>": {"added_p50_ms": ..., "added_p99_ms": ...}` that bench/run.sh embeds.
 """

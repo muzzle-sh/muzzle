@@ -1,10 +1,10 @@
 //! Local fixture servers for the per-PR compatibility suite (REL-COMPAT-001, REL LLD
 //! *Compatibility Matrix → Fixture servers*).
 //!
-//! airlock refuses loopback destinations (EGR-REQ-006), so the fixture listens on the machine's
+//! muzzle refuses loopback destinations (EGR-REQ-006), so the fixture listens on the machine's
 //! primary private IPv4 address, which an exact `network.allow` entry may reach. Its TLS
-//! certificate is issued by a throwaway CA that the runner passes to airlock as the inherited
-//! `SSL_CERT_FILE`; airlock then trusts it upstream and adds it to the agent's trust bundle
+//! certificate is issued by a throwaway CA that the runner passes to muzzle as the inherited
+//! `SSL_CERT_FILE`; muzzle then trusts it upstream and adds it to the agent's trust bundle
 //! (EGR-TRUST-001, EGR-TRUST-003). One HTTPS static-file server serves everything:
 //!
 //! - `/hello.txt`;
@@ -72,7 +72,7 @@ fn tls(ip: IpAddr) -> Result<(Arc<rustls::ServerConfig>, String), String> {
     let mut ca = rcgen::CertificateParams::new(vec![]).map_err(e)?;
     ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     ca.distinguished_name
-        .push(rcgen::DnType::CommonName, "airlock compat fixture CA");
+        .push(rcgen::DnType::CommonName, "muzzle compat fixture CA");
     let ca_key = rcgen::KeyPair::generate().map_err(e)?;
     let ca_cert = ca.self_signed(&ca_key).map_err(e)?;
     let issuer = rcgen::Issuer::new(ca, ca_key);
@@ -146,7 +146,7 @@ fn serve(c: TcpStream, cfg: Arc<rustls::ServerConfig>, site: &Path) {
         let path = target.split(['?', '#']).next().unwrap_or("/");
         let query = target.split_once('?').map_or("", |(_, q)| q);
         // Pushes (REL LLD *Fixture git pushes*): git's first request gets the smart-HTTP
-        // advertisement; the push itself, if airlock lets it through, is refused.
+        // advertisement; the push itself, if muzzle lets it through, is refused.
         let (status, ctype, body) = if path == "/repo.git/info/refs"
             && query.split('&').any(|p| p == "service=git-receive-pack")
         {
@@ -250,7 +250,7 @@ fn write(p: &Path, b: impl AsRef<[u8]>) -> Result<(), String> {
 }
 
 fn content(site: &Path, work: &Path, addr: &str) -> Result<(), String> {
-    write(&site.join("hello.txt"), "hello from the airlock fixture\n")?;
+    write(&site.join("hello.txt"), "hello from the muzzle fixture\n")?;
     if have("git") {
         git_repo(site, &work.join("git"))?;
     }
@@ -388,7 +388,7 @@ import base64, hashlib, sys, zipfile
 files = {
     "tinypkg/__init__.py": b"ANSWER = 42\n",
     "tinypkg-1.0.dist-info/METADATA": b"Metadata-Version: 2.1\nName: tinypkg\nVersion: 1.0\n",
-    "tinypkg-1.0.dist-info/WHEEL": b"Wheel-Version: 1.0\nGenerator: airlock-fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    "tinypkg-1.0.dist-info/WHEEL": b"Wheel-Version: 1.0\nGenerator: muzzle-fixture\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
 }
 rec = []
 for n, b in files.items():

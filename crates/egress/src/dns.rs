@@ -177,7 +177,7 @@ impl Resolver {
         for _ in 0..cfg.threads.max(1) {
             let i = inner.clone();
             std::thread::Builder::new()
-                .name("airlock-dns".into())
+                .name("muzzle-dns".into())
                 .spawn(move || i.worker())
                 .expect("spawn a DNS thread");
         }

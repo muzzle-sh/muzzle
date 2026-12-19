@@ -36,6 +36,9 @@ pub enum PushKind {
     Delete,
     ProtectedRef,
     NonFastForward,
+    /// The request writes to a repository that isn't one of the project's: a git push
+    /// (GATE-PUSH-011) or a GitHub REST write (GATE-GQL-007).
+    ForeignRepo,
 }
 
 /// One alternative of a rule's match. A rule matches when any alternative does.
@@ -151,11 +154,12 @@ fn parse_entry(e: &Rule<GateEntry>) -> Result<GateRule, GateError> {
         Some("delete") => Some(PushKind::Delete),
         Some("protected_ref") => Some(PushKind::ProtectedRef),
         Some("non_fast_forward") => Some(PushKind::NonFastForward),
+        Some("foreign_repo") => Some(PushKind::ForeignRepo),
         Some(o) => {
             return Err(gate_err(
                 id,
                 format!(
-                    "`git_push` must be \"delete\", \"protected_ref\" or \"non_fast_forward\", not {o:?}"
+                    "`git_push` must be \"delete\", \"protected_ref\", \"non_fast_forward\" or \"foreign_repo\", not {o:?}"
                 ),
             ));
         }
@@ -366,6 +370,26 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
             vec![push(PushKind::NonFastForward)],
         ),
         builtin(
+            "git-push-foreign-repo",
+            Write,
+            "Pushing to a repository that isn't one of this project's remotes",
+            vec![push(PushKind::ForeignRepo)],
+        ),
+        builtin(
+            "github-rest-foreign-write",
+            Write,
+            "Writing to a GitHub repository that isn't one of this project's",
+            ["POST", "PATCH", "PUT"]
+                .iter()
+                .flat_map(|meth| {
+                    ["/repos/*/*", "/repos/*/*/**"].map(|p| Match {
+                        git_push: Some(PushKind::ForeignRepo),
+                        ..m(GH, &[meth], Some(p))
+                    })
+                })
+                .collect(),
+        ),
+        builtin(
             "chat-webhooks",
             Write,
             "Posting to a chat webhook",
@@ -408,6 +432,11 @@ pub fn protected_refs(policy: &ResolvedPolicy) -> Vec<String> {
         }
     }
     out
+}
+
+/// The resolved `[gating] push_repos` globs (GATE-PUSH-011).
+pub fn push_repos(policy: &ResolvedPolicy) -> Vec<String> {
+    policy.push_repos.iter().map(|r| r.value.clone()).collect()
 }
 
 /// Hosts EGR must intercept because a rule inspects requests there (GATE-RULE-002).
@@ -505,7 +534,13 @@ pub struct Facts {
     pub graphql: Option<GraphqlOp>,
     /// The push classes present, or every class if the section was malformed or too large.
     pub push: Vec<PushKind>,
+    /// A GraphQL mutation that is routine on the project's repositories (GATE-GQL-004): the
+    /// built-in `github-graphql-mutation` rule doesn't apply.
+    pub routine: bool,
 }
+
+/// The built-in rule a routine mutation is exempt from (GATE-GQL-004).
+pub const ROUTINE_EXEMPT_RULE: &str = "github-graphql-mutation";
 
 /// The rules matching `req` (GATE-RULE-003/004).
 // @spec GATE-RULE-003, GATE-RULE-004
@@ -515,6 +550,10 @@ pub fn matching<'a>(rules: &'a [GateRule], req: &Request, facts: &Facts) -> Vec<
         .iter()
         .filter(|r| {
             if ambiguous && r.action == Action::Allow {
+                return false;
+            }
+            // @spec GATE-GQL-004
+            if facts.routine && r.layer == LayerKind::Builtin && r.id == ROUTINE_EXEMPT_RULE {
                 return false;
             }
             r.matches.iter().any(|m| {

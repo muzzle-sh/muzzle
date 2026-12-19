@@ -4,7 +4,7 @@
 
 ## Context and Design Philosophy
 
-Every session produces one audit log. It answers the developer's question: "what did the agent try, and what did airlock do about it?" It is also the raw material an enterprise layer will stream to SIEMs.
+Every session produces one audit log. It answers the developer's question: "what did the agent try, and what did muzzle do about it?" It is also the raw material an enterprise layer will stream to SIEMs.
 
 This LLD owns:
 - the event model,
@@ -19,8 +19,8 @@ The producers are the egress proxy, the connect supervisor, the credential broke
 
 Guiding principles:
 
-1. **No airlock-managed secret is ever written.** Credential values handled by CRED never reach a log, not even the local one. Secrets the agent holds itself (pasted into a URL path or argv) are caught on a best-effort basis by pattern detection. That is a narrower, explicitly stated claim.
-2. **Complete or closed.** If airlock cannot record a decision, it stops making permissive decisions.
+1. **No muzzle-managed secret is ever written.** Credential values handled by CRED never reach a log, not even the local one. Secrets the agent holds itself (pasted into a URL path or argv) are caught on a best-effort basis by pattern detection. That is a narrower, explicitly stated claim.
+2. **Complete or closed.** If muzzle cannot record a decision, it stops making permissive decisions.
 3. **Off the hot path, but not lossy.** Disk I/O happens on a dedicated writer thread. Producers are never silently dropped. When the writer can't keep up, the session goes to the degraded state.
 4. **Offline and dependency-free.** `replay`, `verify` and `export` need no network and no running session.
 5. **Tamper-evidence matched to the threat model.** The chain detects corruption, truncation and naive edits, and makes copies in remote sinks verifiable. An unkeyed chain cannot stop someone with write access from rewriting the log and recomputing every hash. The defense against the *agent* doing that is the sandbox: the audit dir is a protected path (POL), the agent cannot signal or kill the supervisor (LNX/MAC), and path-based `truncate` is denied (LNX). Logs from `--unsafe-no-kernel-sandbox` sessions are marked **unprotected**.
@@ -43,7 +43,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 | `hash` | hex | `SHA-256(prev_bytes ‖ JCS(record without "hash"))`, where `prev_bytes` is the raw 32 bytes. |
 
 - `seq` order is arrival order at the writer, and may differ slightly from `ev_ns` order. Readers that care about causality sort by `ev_ns`. All u64 values are encoded as decimal strings, so they survive JSON parsers that lose precision above 2^53.
-- **JCS** means RFC 8785 JSON Canonicalization Scheme, exactly. Each stored line is the JCS serialization of the full record, `hash` included. The verifier rejects duplicate keys, and rejects any line that is not byte-identical to its own JCS form. A SIEM's parser and airlock's verifier therefore cannot read different values from the same bytes.
+- **JCS** means RFC 8785 JSON Canonicalization Scheme, exactly. Each stored line is the JCS serialization of the full record, `hash` included. The verifier rejects duplicate keys, and rejects any line that is not byte-identical to its own JCS form. A SIEM's parser and muzzle's verifier therefore cannot read different values from the same bytes.
 - **Byte strings that aren't valid UTF-8**, such as Linux paths and argv, are encoded as `{"b64": "<base64>"}` instead of plain strings.
 - **Field limits:** any string field is capped at 4 KiB, after scrubbing, cut on a UTF-8 boundary. A truncated field ends with `…[+N bytes]`. Total argv is capped at 16 KiB.
 
@@ -51,7 +51,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 
 | Type | Producer | Payload highlights |
 |---|---|---|
-| `session.start` | supervisor | session id, airlock version, OS/arch/kernel, kernel features detected, protections in force (and which are off under `--unsafe-no-kernel-sandbox`), `protection: "kernel" \| "unprotected"`, audit coverage (see below), project root, argv (scrubbed), `policy_hash` (absent if resolution failed), provider ids |
+| `session.start` | supervisor | session id, muzzle version, OS/arch/kernel, kernel features detected, protections in force (and which are off under `--unsafe-no-kernel-sandbox`), `protection: "kernel" \| "unprotected"`, audit coverage (see below), project root, argv (scrubbed), `policy_hash` (absent if resolution failed), provider ids |
 | `policy.loaded` | POL | layers with source and hash, trust-gate outcome, resolved rule counts |
 | `sandbox.applied` | LNX / MAC | mechanisms applied, paths skipped, warnings |
 | `net.connect` | LNX connect supervisor | destination (ip:port or unix path), decision, matched rule + provenance |
@@ -88,10 +88,10 @@ The brief's "every blocked syscall" is not met for filesystem denials or macOS d
 ## Tamper-Evidence
 
 - **Hash chain.** Every record commits to its predecessor. Changing, inserting, deleting or reordering a record breaks verification from that point on, unless the attacker recomputes the chain (see principle 5).
-- **Seal.** `session.end` or `session.abort` ends the log. A log without a seal is **unsealed**: airlock crashed, was killed, or the log was truncated.
+- **Seal.** `session.end` or `session.abort` ends the log. A log without a seal is **unsealed**: muzzle crashed, was killed, or the log was truncated.
 - **Session nonce.** 32 random bytes seed the chain, so naive splicing across sessions fails verification.
 - **Seal anchoring outside the log.** At session end, the final hash is:
-  - printed to stderr in one line (`airlock: session <id> sealed <hash-prefix>`), and
+  - printed to stderr in one line (`muzzle: session <id> sealed <hash-prefix>`), and
   - appended to `<state dir>/sessions/index.jsonl` (session id, start, end, status, final hash).
 
   A rewritten log then disagrees with the index and with the developer's terminal scrollback.
@@ -109,7 +109,7 @@ producers ──(bounded MPSC, 4096 records; bounded-wait send)──▶ writer 
 
 - **Single writer thread.** It owns `seq`, the chain state, the scrubber and every sink.
 - **Producer send.** A producer waits at most **250 ms** to enqueue. If it times out, the session enters **degraded** and the producer's pending action is denied. Back-pressure never becomes an indefinite hang.
-- **Immediate write.** On each wakeup, the writer writes every record it dequeued with one `write(2)` per sink. Records never sit in userspace buffers across wakeups. A crashed or killed airlock process therefore loses only records still in the queue, never records that were handed to the kernel.
+- **Immediate write.** On each wakeup, the writer writes every record it dequeued with one `write(2)` per sink. Records never sit in userspace buffers across wakeups. A crashed or killed muzzle process therefore loses only records still in the queue, never records that were handed to the kernel.
 - **Durability.** `LocalFileSink` calls `sync_all` at most once per second and always on the seal. On macOS this uses `F_FULLFSYNC`. The session directory is `fsync`ed after the log file is created. Power loss can cost up to about 1 s of records. The surviving prefix still verifies, and the log reads as unsealed.
 - **Watchdog.** If any single write or sync to a **required** sink takes longer than **2 s**, that sink is marked failed (see Failure semantics). A hung network home directory therefore becomes a fail-closed state, not a frozen agent.
 
@@ -160,7 +160,7 @@ pub trait AuditSink: Send {
 
 ### Failure semantics (fail closed)
 
-- **A required sink fails to `open`:** the session aborts before the agent is spawned. airlock writes `session.abort` to any sink that did open.
+- **A required sink fails to `open`:** the session aborts before the agent is spawned. muzzle writes `session.abort` to any sink that did open.
 - **A required sink fails during the session** (write error, disk full, or the watchdog fires):
   1. The writer stops writing to that sink. Its log ends unsealed at the last good `seq`.
   2. `audit.degraded` is recorded to every sink still working. `seq` and the chain carry on in those sinks.
@@ -173,17 +173,17 @@ pub trait AuditSink: Send {
      The agent keeps running and is not killed, so the developer can save their work.
   4. One stderr notice goes through the pty relay. It includes the count of records lost (queued but never persisted to the failed sink).
 - **An optional sink fails:** it is disabled for the rest of the session and an `audit.degraded` record notes it. There is no fail-closed transition.
-- **The seal fails** (close or sync error): airlock prints an error to stderr and the index entry gets status `seal_failed`. How this affects airlock's exit code is owned by the CLI LLD.
+- **The seal fails** (close or sync error): muzzle prints an error to stderr and the index entry gets status `seal_failed`. How this affects muzzle's exit code is owned by the CLI LLD.
 
 ## Storage and Retention
 
-- **Location:** `<state dir>/sessions/`, where the state dir is resolved by POL (default `~/.local/state/airlock`). It is a protected path.
+- **Location:** `<state dir>/sessions/`, where the state dir is resolved by POL (default `~/.local/state/muzzle`). It is a protected path.
 - **Hardening:**
   - The directory must be owned by the current uid, mode `0700`, and must not be a symlink. Otherwise the session aborts.
   - Log files are created with `O_CREAT|O_EXCL|O_NOFOLLOW`, mode `0600`.
   - A live session holds an exclusive `flock` on its log file.
 - **File and id:** `<session-id>.jsonl`, where the id is a **ULID**. CLI commands accept any unique prefix of the id. They also accept `last`, which means the most recently *started* session.
-- **Aborted sessions** still write a log: a header (with `policy_hash` absent if resolution failed) followed by `session.abort`. A rejected malicious `airlock.toml` therefore leaves a trace.
+- **Aborted sessions** still write a log: a header (with `policy_hash` absent if resolution failed) followed by `session.abort`. A rejected malicious `muzzle.toml` therefore leaves a trace.
 - **Retention.**
   - The default policy deletes sessions older than 30 days, and the oldest sessions once the directory exceeds 1 GiB.
   - **Floor:** the newest 20 sessions, and every session younger than 7 days, are never deleted, regardless of size.
@@ -195,12 +195,12 @@ pub trait AuditSink: Send {
 
 All three are offline, read-only operations over a log file.
 
-- **`airlock replay <id>`** renders a terminal timeline with filters (`--type`, `--denied`, `--since`).
+- **`muzzle replay <id>`** renders a terminal timeline with filters (`--type`, `--denied`, `--since`).
   - It verifies the chain first and shows the status in a header: ✓ intact and sealed / ⚠ unsealed / ⧗ in progress / ✗ broken at seq N. An in-progress log still renders what has been written.
   - `--since` takes an RFC 3339 timestamp or a relative duration (`90s`, `30m`, `2h`, `7d`).
   - On a broken chain, records after the break are marked unverified.
   - **All record content is escaped before display.** C0 and C1 control characters (including ESC, so no ANSI or OSC sequences), bidi overrides and zero-width characters are shown as visible escapes. An agent-chosen hostname cannot rewrite the terminal or the clipboard.
-- **`airlock verify <id>`** runs the chain check only, and reports through its exit code:
+- **`muzzle verify <id>`** runs the chain check only, and reports through its exit code:
 
   | Code | Meaning |
   |---|---|
@@ -210,8 +210,8 @@ All three are offline, read-only operations over a log file.
   | 3 | in progress (log locked by a live session) |
   | 4 | usage or I/O error, file missing, or header unparseable |
 
-  Verification checks the chain and JCS form, not payload schemas, so unknown `v` values don't fail it. airlock never exits with a Rust panic code here.
-- **`airlock export <id>`** produces a shareable copy:
+  Verification checks the chain and JCS form, not payload schemas, so unknown `v` values don't fail it. muzzle never exits with a Rust panic code here.
+- **`muzzle export <id>`** produces a shareable copy:
   - **Format:** JSONL (default), or a Markdown summary (`--format md`). In Markdown, all record content sits inside fenced code blocks, so links and images from agent-controlled strings never render.
   - **Redaction is on by default.** It is applied in a fixed order, on path and word boundaries only: project root → `{project}`, home → `~`, username → `<user>` (only where it appears as a whole path component or word).
   - **`--redact-hosts`** replaces internal hosts, addresses and unix paths with pseudonyms (`host-1`, `ip-1`, `path-1`). Internal means: hosts under no public suffix, hosts under the user config's `[audit] internal_domains`, RFC 1918 / ULA / link-local addresses, and unix paths under home. Pseudonyms are numbered in first-seen order within the export and the mapping is never stored, so they carry no information beyond order and can't be reversed or correlated across exports.

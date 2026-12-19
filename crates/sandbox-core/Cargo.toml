@@ -1,6 +1,6 @@
 [package]
 name = "sandbox-core"
-description = "Policy model, audit chain and extension traits for airlock"
+description = "Policy model, audit chain and extension traits for muzzle"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -34,7 +34,7 @@ sha1 = "0.10"
 psl = "=2.1.276"
 
 [dev-dependencies]
-airlock-testkit = { path = "../airlock-testkit" }
+muzzle-testkit = { path = "../muzzle-testkit" }
 tempfile = "3"
 sha2 = "0.10"
 hex = "0.4"

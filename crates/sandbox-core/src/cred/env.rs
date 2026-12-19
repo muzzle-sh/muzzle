@@ -86,7 +86,7 @@ impl EnvPlan {
             return None;
         }
         Some(format!(
-            "airlock: withheld {} env vars with no credential binding: {} (see airlock.toml [env] pass)",
+            "muzzle: withheld {} env vars with no credential binding: {} (see muzzle.toml [env] pass)",
             self.unbound.len(),
             self.unbound.join(", ")
         ))

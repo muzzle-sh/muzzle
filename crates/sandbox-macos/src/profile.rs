@@ -110,6 +110,9 @@ const BASE_READ_TREES: &[&str] = &[
     "/sbin",
     "/System",
     "/Library/Apple",
+    // Installed framework bundles, no secrets: python.org's Python (`/usr/local/bin/python3`
+    // resolves here and exec is checked on the target), R, Mono.
+    "/Library/Frameworks",
     "/private/var/db/timezone",
     "/Library/Developer/CommandLineTools",
 ];

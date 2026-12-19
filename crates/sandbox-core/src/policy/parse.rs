@@ -448,7 +448,12 @@ pub fn parse_layer(
                 let t = p.table(v, "`[gating]`")?;
                 p.keys(
                     t,
-                    &["prompt_timeout", "git_hosts", "protected_refs"],
+                    &[
+                        "prompt_timeout",
+                        "git_hosts",
+                        "protected_refs",
+                        "push_repos",
+                    ],
                     "[gating]",
                 )?;
                 for (gk, gv) in t.iter() {
@@ -462,6 +467,22 @@ pub fn parse_layer(
                             p.allowed_in_layer("gating.git_hosts", gk.span())?;
                             layer.gating.git_hosts =
                                 p.domains(gv, DomainUsage::GitHost, "[gating] git_hosts")?;
+                        }
+                        "push_repos" => {
+                            let mut out = vec![];
+                            for x in p.array(gv, "`push_repos`", "POL-FILE-001")?.iter() {
+                                let s = p.string(x, "`push_repos`", "POL-FILE-001")?;
+                                if !push_repo_ok(s) {
+                                    return Err(p.err(
+                                        "POL-FILE-009",
+                                        x.span(),
+                                        format!("`push_repos` entry {s:?} must be `host/path`, with an exact lowercase hostname (optionally `:port`) and a path glob, like \"github.com/acme/*\""),
+                                    ));
+                                }
+                                out.push(p.rule(s.to_string(), x.span()));
+                            }
+                            p.no_dups(&out, |r| r.value.clone(), "[gating] push_repos")?;
+                            layer.gating.push_repos = out;
                         }
                         _ => {
                             layer.gating.protected_refs =
@@ -891,4 +912,23 @@ fn parse_gate(p: &P<'_>, v: &Val<'_>) -> Result<Rule<GateEntry>, PolicyError> {
         return Err(p.err("POL-FILE-001", v.span(), "a `[[gate]]` entry needs an `id`"));
     }
     Ok(p.rule(g, v.span()))
+}
+
+/// `host[:port]/path-glob` with an exact lowercase hostname (POL-FILE-009).
+fn push_repo_ok(s: &str) -> bool {
+    let Some((hostport, path)) = s.split_once('/') else {
+        return false;
+    };
+    let (host, port) = match hostport.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (hostport, None),
+    };
+    let host_ok = !host.is_empty()
+        && !host.starts_with(['.', '-'])
+        && !host.ends_with('.')
+        && host
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'.' || c == b'-');
+    let port_ok = port.is_none_or(|p| !p.is_empty() && p.parse::<u16>().is_ok_and(|n| n > 0));
+    host_ok && port_ok && !path.is_empty() && !path.starts_with('/')
 }

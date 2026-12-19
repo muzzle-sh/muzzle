@@ -8,13 +8,13 @@
 fn set_read_replace_remove() {
     use sandbox_macos::keychain;
     let account = format!("selftest-{}", std::process::id());
-    keychain::set("airlock-selftest", &account, b"v1\x00\xff").unwrap();
+    keychain::set("muzzle-selftest", &account, b"v1\x00\xff").unwrap();
     assert_eq!(
-        keychain::read("airlock-selftest", &account).unwrap(),
+        keychain::read("muzzle-selftest", &account).unwrap(),
         b"v1\x00\xff"
     );
-    keychain::set("airlock-selftest", &account, b"v2").unwrap();
-    assert_eq!(keychain::read("airlock-selftest", &account).unwrap(), b"v2");
-    keychain::remove("airlock-selftest", &account).unwrap();
-    assert!(keychain::read("airlock-selftest", &account).is_err());
+    keychain::set("muzzle-selftest", &account, b"v2").unwrap();
+    assert_eq!(keychain::read("muzzle-selftest", &account).unwrap(), b"v2");
+    keychain::remove("muzzle-selftest", &account).unwrap();
+    assert!(keychain::read("muzzle-selftest", &account).is_err());
 }

@@ -18,7 +18,7 @@ while [ $i -le 20 ]; do
         printf 'exports.f%d = (x) => [%d, x, "%s"].join(":");\n' $j $j "$n"
         j=$((j + 1))
     done >"$d/lib/impl.js"
-    printf '# %s\n\nA fixed dependency for the airlock bench.\n' "$n" >"$d/README.md"
+    printf '# %s\n\nA fixed dependency for the muzzle bench.\n' "$n" >"$d/README.md"
     (cd "$d" && npm pack --silent --pack-destination "$out/vendor" >/dev/null)
     deps="$deps${deps:+,}\"$n\":\"file:vendor/$n-1.0.$i.tgz\""
     i=$((i + 1))

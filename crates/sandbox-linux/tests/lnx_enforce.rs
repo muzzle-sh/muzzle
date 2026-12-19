@@ -14,7 +14,7 @@ mod lnx {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use airlock_testkit::{Trial, probe_argv, read_results};
+    use muzzle_testkit::{Trial, probe_argv, read_results};
     use sandbox_core::audit::{Event, EventType};
     use sandbox_core::proc::Pid;
     use sandbox_core::proc::lifecycle::{ShutdownConfig, ShutdownHooks, Tracker, shutdown};
@@ -112,7 +112,7 @@ mod lnx {
     impl Session {
         fn spec(&self) -> SandboxSpec {
             SandboxSpec {
-                read: vec![canon(airlock_testkit::self_exe().parent().unwrap())],
+                read: vec![canon(muzzle_testkit::self_exe().parent().unwrap())],
                 write: vec![self.scratch.clone()],
                 proxy_port: self.proxy.local_addr().unwrap().port(),
                 tmp_dir: self.tmp.clone(),
@@ -125,6 +125,7 @@ mod lnx {
             Hooks {
                 audit: Some(Arc::new(move |e| ev.lock().unwrap().push(e))),
                 on_proxy_connect: Some(Arc::new(move |p| pubs.lock().unwrap().push(p))),
+                bound: None,
             }
         }
         fn start_with(
@@ -139,8 +140,8 @@ mod lnx {
             let out = self.scratch.join(format!("out-{}", unique()));
             let argv = probe_argv(script);
             let mut env = vec![
-                c("AIRLOCK_PROBE=1"),
-                c(format!("AIRLOCK_PROBE_OUT={}", out.display())),
+                c("MUZZLE_PROBE=1"),
+                c(format!("MUZZLE_PROBE_OUT={}", out.display())),
             ];
             for (k, v) in sb.env() {
                 env.push(c(format!("{k}={v}")));
@@ -444,7 +445,7 @@ mod lnx {
         let (_st, r) = s.run(
             &s.spec(),
             &format!(
-                "read /proc/cpuinfo; status_field Name; forked read /proc/self/stat; read /proc/{me}/environ; read /proc/{me}/mem; read /proc/{me}/maps; read /proc/1/stat; ls /proc; create /tmp/airlock-{u}; create /dev/shm/airlock-{u}; write /proc/self/comm",
+                "read /proc/cpuinfo; status_field Name; forked read /proc/self/stat; read /proc/{me}/environ; read /proc/{me}/mem; read /proc/{me}/maps; read /proc/1/stat; ls /proc; create /tmp/muzzle-{u}; create /dev/shm/muzzle-{u}; write /proc/self/comm",
                 u = unique()
             ),
         );
@@ -476,7 +477,7 @@ mod lnx {
         let s = session();
         let mut spec = s.spec();
         spec.posix_shm = true;
-        let name = format!("/dev/shm/airlock-{}", unique());
+        let name = format!("/dev/shm/muzzle-{}", unique());
         let (_st, r) = s.run(&spec, &format!("create {name}"));
         let _ = std::fs::remove_file(&name);
         assert_eq!(r[0], "ok", "{r:?}");
@@ -752,6 +753,41 @@ mod lnx {
         assert!(deny["decision"].as_str().unwrap().starts_with("deny"));
     }
 
+    // @spec LNX-NET-002, LNX-NET-009, LNX-BIND-001
+    pub fn net_009_session_listener_reachable_host_listener_not() {
+        let s = session();
+        // Free ports for the agent's own servers (taken and released here).
+        let free = || listener().1;
+        let (p1, p2) = (free(), free());
+        let (_host, hostp) = listener();
+        let (_st, r) = s.run(
+            &s.spec(),
+            &format!(
+                "socket 2 1 0; bind 127.0.0.1:{p1}; listen; socket 2 1 0; connect 127.0.0.1:{p1}; \
+                 socket 2 1 0; bind 0.0.0.0:{p2}; listen; socket 2 1 0; connect 127.0.0.1:{p2}; \
+                 socket 2 1 0; connect 127.0.0.1:{hostp}; \
+                 socket 2 1 0; bind 127.0.0.1:0; socket 2 1 0; connect 127.0.0.1:{p1}"
+            ),
+        );
+        assert_eq!(r[4], "ok", "own listener: {r:?}");
+        assert_eq!(
+            r[9], "ok",
+            "own wildcard listener (rewritten to loopback): {r:?}"
+        );
+        assert_eq!(errno_of(&r[11]), Some(libc::EACCES), "host listener: {r:?}");
+        assert_eq!(r[15], "ok", "still listening: {r:?}");
+        let ev = s.connects();
+        let own = ev
+            .iter()
+            .find(|e| e["dest"] == format!("127.0.0.1:{p1}"))
+            .unwrap();
+        assert_eq!(own["decision"], "allow");
+        assert!(
+            own["rule"].as_str().unwrap().contains("session listener"),
+            "{own}"
+        );
+    }
+
     // @spec LNX-NET-003, LNX-ADDR-001
     pub fn net_003_external_ips_denied() {
         let s = session();
@@ -814,7 +850,7 @@ mod lnx {
         let (_st, r) = s.run(
             &spec,
             &format!(
-                "socket 1 1 0; connect abstract:airlock-x; socket 1 1 0; bind abstract:airlock-y; socket 2 1 0; connect 127.0.0.1:{listed}; connect 127.0.0.1:{listed}; connect unspec; socket 2 1 0; connect [::1]:{listed}"
+                "socket 1 1 0; connect abstract:muzzle-x; socket 1 1 0; bind abstract:muzzle-y; socket 2 1 0; connect 127.0.0.1:{listed}; connect 127.0.0.1:{listed}; connect unspec; socket 2 1 0; connect [::1]:{listed}"
             ),
         );
         assert_eq!(
@@ -1273,8 +1309,8 @@ mod lnx {
             let out = s.scratch.join(format!("out-{}", unique()));
             let argv = probe_argv(&script);
             let env = vec![
-                c("AIRLOCK_PROBE=1"),
-                c(format!("AIRLOCK_PROBE_OUT={}", out.display())),
+                c("MUZZLE_PROBE=1"),
+                c(format!("MUZZLE_PROBE_OUT={}", out.display())),
             ];
             let cmd = Command {
                 program: argv[0].clone(),
@@ -1340,6 +1376,7 @@ mod lnx {
             t!(sc_015_order_and_handshake),
             t!(net_001_proxy_connect_and_port_published),
             t!(net_002_loopback_ports),
+            t!(net_009_session_listener_reachable_host_listener_not),
             t!(net_003_external_ips_denied),
             t!(net_004_unix_sockets_resolved_once),
             t!(net_005_006_abstract_unspec_restart_family),
@@ -1365,16 +1402,16 @@ mod lnx {
 
 fn main() {
     #[cfg(target_os = "linux")]
-    airlock_testkit::main(lnx::trials());
+    muzzle_testkit::main(lnx::trials());
     #[cfg(not(target_os = "linux"))]
-    airlock_testkit::main(vec![]);
+    muzzle_testkit::main(vec![]);
 }
 
-/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `MUZZLE_PERF_RELAX=N`
 /// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
 #[cfg(target_os = "linux")]
 fn relax() -> u32 {
-    std::env::var("AIRLOCK_PERF_RELAX")
+    std::env::var("MUZZLE_PERF_RELAX")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)

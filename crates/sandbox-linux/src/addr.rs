@@ -42,3 +42,17 @@ pub fn connect_target(sa: SocketAddr) -> SocketAddr {
     };
     SocketAddr::new(ip, sa.port())
 }
+
+/// The inodes of sockets in state LISTEN on `port`, from `/proc/net/tcp{,6}` text.
+pub fn listen_inodes(table: &str, port: u16) -> Vec<u64> {
+    table
+        .lines()
+        .skip(1)
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            let local = f.get(1)?;
+            let p = u16::from_str_radix(local.rsplit(':').next()?, 16).ok()?;
+            (p == port && *f.get(3)? == "0A").then(|| f.get(9)?.parse().ok())?
+        })
+        .collect()
+}

@@ -90,6 +90,8 @@ pub struct GateConfig {
     pub input_guard: Duration,
     /// The session sigil (4 characters).
     pub sigil: String,
+    /// How long the notice for a denied unknown host stays up (GATE-NET-003; 3 s).
+    pub toast: Duration,
 }
 
 impl Default for GateConfig {
@@ -100,6 +102,7 @@ impl Default for GateConfig {
             prompt_timeout: Duration::from_secs(60),
             input_guard: Duration::from_millis(400),
             sigil: "K7QF".into(),
+            toast: Duration::from_secs(3),
         }
     }
 }
@@ -159,6 +162,10 @@ struct St {
     next: u64,
     /// CRED signals by host, shown in the next prompt for that host.
     signals: Vec<GateSignal>,
+    /// Notices for denied unknown hosts, waiting to be shown (GATE-NET-003).
+    toasts: VecDeque<String>,
+    /// Hosts that already had their notice this session.
+    toasted: HashSet<String>,
 }
 
 struct Inner {
@@ -269,7 +276,7 @@ impl Inner {
             return Res {
                 verdict: deny(
                     "shutdown",
-                    format!("airlock: {what} denied: the session is ending (shutdown)\n"),
+                    format!("muzzle: {what} denied: the session is ending (shutdown)\n"),
                 ),
                 outcome: "shutdown",
             };
@@ -301,7 +308,7 @@ impl Inner {
                 verdict: deny(
                     "auto_denied_flood",
                     format!(
-                        "airlock: {what} denied: too many requests needing approval; auto-denying for 5 min (auto_denied_flood)\n"
+                        "muzzle: {what} denied: too many requests needing approval; auto-denying for 5 min (auto_denied_flood)\n"
                     ),
                 ),
                 outcome: "auto_denied_flood",
@@ -312,7 +319,7 @@ impl Inner {
                 verdict: deny(
                     "auto_denied_repeat",
                     format!(
-                        "airlock: {what} denied: you denied it twice this session (auto_denied_repeat)\n"
+                        "muzzle: {what} denied: you denied it twice this session (auto_denied_repeat)\n"
                     ),
                 ),
                 outcome: "auto_denied_repeat",
@@ -336,7 +343,7 @@ impl Inner {
                         verdict: deny(
                             "prompt_queue_full",
                             format!(
-                                "airlock: {what} denied: too many prompts are waiting (prompt_queue_full)\n"
+                                "muzzle: {what} denied: too many prompts are waiting (prompt_queue_full)\n"
                             ),
                         ),
                         outcome: "prompt_queue_full",
@@ -390,7 +397,7 @@ impl Inner {
     }
 
     fn degraded_body(&self, what: &str) -> String {
-        format!("airlock: {what} denied: the audit log is unavailable (audit_degraded)\n")
+        format!("muzzle: {what} denied: the audit log is unavailable (audit_degraded)\n")
     }
 
     /// Resolve every queued prompt (the shown one is resolved by the worker).
@@ -399,7 +406,7 @@ impl Inner {
         for id in queued {
             if let Some(e) = st.entries.get_mut(&id) {
                 e.res = Some(Res {
-                    verdict: deny(reason, format!("airlock: request denied ({reason})\n")),
+                    verdict: deny(reason, format!("muzzle: request denied ({reason})\n")),
                     outcome: reason,
                 });
             }
@@ -417,7 +424,9 @@ impl Inner {
                     return;
                 }
                 if !st.suspended
-                    && (st.notice == Some(false) || (st.current.is_none() && !st.queue.is_empty()))
+                    && (st.notice == Some(false)
+                        || (st.current.is_none()
+                            && (!st.queue.is_empty() || !st.toasts.is_empty())))
                 {
                     break;
                 }
@@ -432,6 +441,13 @@ impl Inner {
                 self.cv.notify_all();
                 drop(st);
                 self.flood_notice();
+                continue;
+            }
+            if st.queue.is_empty()
+                && let Some(text) = st.toasts.pop_front()
+            {
+                drop(st);
+                self.toast(&text);
                 continue;
             }
             let id = st.queue.pop_front().expect("queued");
@@ -503,7 +519,7 @@ impl Inner {
                 Res {
                     verdict: deny(
                         "shutdown",
-                        "airlock: request denied: the session is ending (shutdown)\n".into(),
+                        "muzzle: request denied: the session is ending (shutdown)\n".into(),
                     ),
                     outcome: "shutdown",
                 },
@@ -587,7 +603,7 @@ impl Inner {
                         verdict: deny(
                             "timeout",
                             format!(
-                                "airlock: {}:{} was not approved in time (timeout)\n",
+                                "muzzle: {}:{} was not approved in time (timeout)\n",
                                 view.host, view.port
                             ),
                         ),
@@ -632,7 +648,7 @@ impl Inner {
                             verdict: deny(
                                 "user_cancelled",
                                 format!(
-                                    "airlock: {}:{} was denied by the developer (user_cancelled)\n",
+                                    "muzzle: {}:{} was denied by the developer (user_cancelled)\n",
                                     view.host, view.port
                                 ),
                             ),
@@ -682,6 +698,26 @@ impl Inner {
         let drawn = Instant::now();
         let mut dec = KeyDecoder::default();
         let _ = self.keys(drawn, drawn + self.cfg.prompt_timeout, &mut dec);
+        self.close_box(lines.len(), true);
+    }
+
+    /// A notice that takes no input: up for `cfg.toast`, or until a prompt is waiting
+    /// (GATE-NET-003).
+    // @spec GATE-NET-003
+    fn toast(&self, text: &str) {
+        let lines = ui::frame(&self.cfg.sigil, &[text.to_string()]);
+        self.open_box(&lines);
+        let until = Instant::now() + self.cfg.toast;
+        let mut st = self.lock();
+        while Instant::now() < until && st.queue.is_empty() && !st.stop && !st.suspended {
+            let left = until.saturating_duration_since(Instant::now());
+            st = self
+                .cv
+                .wait_timeout(st, left.min(Duration::from_millis(100)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        drop(st);
         self.close_box(lines.len(), true);
     }
 
@@ -753,7 +789,7 @@ impl Gate {
         });
         let w = inner.clone();
         std::thread::Builder::new()
-            .name("airlock-gate-prompt".into())
+            .name("muzzle-gate-prompt".into())
             .spawn(move || w.worker())
             .expect("spawn the prompt thread");
         Gate { inner }
@@ -798,11 +834,27 @@ impl Gate {
                 "audit_degraded",
             );
         }
+        // @spec GATE-NET-003
         if i.cfg.unknown_deny {
+            let entry = if d.port == 443 {
+                d.host.clone()
+            } else {
+                key.clone()
+            };
+            if i.cfg.interactive {
+                let mut st = i.lock();
+                if st.toasted.insert(entry.clone()) {
+                    st.toasts
+                        .push_back(format!("denied {entry} (not allowed in this session)"));
+                    i.cv.notify_all();
+                }
+            }
             return finish(
                 deny(
                     "not_allowlisted",
-                    format!("airlock: {key} is not in network.allow (not_allowlisted)\n"),
+                    format!(
+                        "muzzle: {entry} isn't allowed in this session (not_allowlisted); to allow it, add \"{entry}\" to network.allow in muzzle.toml, or set network.unknown = \"prompt\" in your user config to be asked\n"
+                    ),
                 ),
                 "deny",
             );
@@ -812,7 +864,7 @@ impl Gate {
         }
         if !i.cfg.interactive {
             let body = format!(
-                "airlock: {key} is not in network.allow and this session is non-interactive (denied_noninteractive); add \"{}\" to network.allow in airlock.toml to allow it\n",
+                "muzzle: {key} is not in network.allow and this session is non-interactive (denied_noninteractive); add \"{}\" to network.allow in muzzle.toml to allow it\n",
                 if d.port == 443 {
                     d.host.clone()
                 } else {
@@ -880,7 +932,7 @@ impl Gate {
                     .find(|r| r.action == Action::Deny)
                     .expect("a deny rule");
                 let body = format!(
-                    "airlock: {what} denied by gate rule {} ({}): {}\n",
+                    "muzzle: {what} denied by gate rule {} ({}): {}\n",
                     r.id,
                     layer_name(r.layer),
                     ui::sanitize(&r.reason, ui::REASON_CAP)
@@ -905,7 +957,15 @@ impl Gate {
             req.method.to_ascii_uppercase(),
             path
         );
-        if !facts.push.is_empty()
+        // A push outside the project's remotes, alone: the key is the repository, so approving
+        // it for the session covers any branch pushed there (GATE-PUSH-012).
+        let foreign_only = ids == ["git-push-foreign-repo"];
+        let foreign_repo = foreign_only
+            .then(|| super::push::repo_from_request(&req.host, req.port, req.path()))
+            .flatten();
+        if let Some(repo) = &foreign_repo {
+            key = format!("git-push-foreign-repo|{repo}");
+        } else if !facts.push.is_empty()
             && let Some(b) = &req.body_prefix
             && let Ok(cmds) = super::push::parse_commands(&b.bytes, b.complete)
         {
@@ -919,7 +979,7 @@ impl Gate {
         }
         if !i.cfg.interactive {
             let body = format!(
-                "airlock: {what} needs approval under gate rule {} and this session is non-interactive (denied_noninteractive); set its action to \"allow\" in a [[gate]] entry of your user config to allow it\n",
+                "muzzle: {what} needs approval under gate rule {} and this session is non-interactive (denied_noninteractive); set its action to \"allow\" in a [[gate]] entry of your user config to allow it\n",
                 ids.join(", ")
             );
             return finish(deny("denied_noninteractive", body), "denied_noninteractive");

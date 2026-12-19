@@ -145,8 +145,8 @@ fn dep_002_third_party_licenses() {
         &["cargo about generate", "THIRD_PARTY_LICENSES.html"],
     );
     has_all(
-        "airlock.rb",
-        &read("packaging/homebrew/airlock.rb"),
+        "muzzle.rb",
+        &read("packaging/homebrew/muzzle.rb"),
         &["THIRD_PARTY_LICENSES.html"],
     );
 }
@@ -211,10 +211,10 @@ fn sign_001_macos() {
             "codesign --verify --strict",
             "spctl --assess --type open --context context:primary-signature",
             // The signed Team ID is the one install.sh pins for its macOS fallback.
-            "AIRLOCK_TEAM_ID=",
+            "MUZZLE_TEAM_ID=",
         ],
     );
-    // Tag builds say so in `airlock version` (CLI-CMD-005), on Linux through cross as well.
+    // Tag builds say so in `muzzle version` (CLI-CMD-005), on Linux through cross as well.
     has_all(
         "release.yml",
         &r,
@@ -230,7 +230,7 @@ fn sign_001_macos() {
     // An individual enrollment's certificate carries the maintainer's name: find it, don't
     // name it, and check the Team ID.
     assert!(
-        !r.contains("Developer ID Application: airlock-sh"),
+        !r.contains("Developer ID Application: muzzle-sh"),
         "no hard-coded identity"
     );
     has_all(
@@ -307,8 +307,8 @@ fn public_key_from_install_sh() -> String {
     let s = read("install.sh");
     let line = s
         .lines()
-        .find(|l| l.trim_start().starts_with("AIRLOCK_PUBKEY="))
-        .expect("AIRLOCK_PUBKEY= in install.sh");
+        .find(|l| l.trim_start().starts_with("MUZZLE_PUBKEY="))
+        .expect("MUZZLE_PUBKEY= in install.sh");
     let key = line
         .split('=')
         .nth(1)
@@ -350,15 +350,15 @@ fn sign_006_adhoc() {
 // @spec REL-INST-001
 #[test]
 fn inst_001_homebrew() {
-    let f = read("packaging/homebrew/airlock.rb");
+    let f = read("packaging/homebrew/muzzle.rb");
     has_all(
-        "airlock.rb",
+        "muzzle.rb",
         &f,
         &[
-            "class Airlock < Formula",
+            "class Muzzle < Formula",
             "releases/download",
             "sha256",
-            "bin.install \"airlock\"",
+            "bin.install \"muzzle\"",
             "LICENSE",
             "NOTICE",
         ],
@@ -371,7 +371,7 @@ fn inst_001_homebrew() {
     has_all(
         "release.yml",
         &release(),
-        &["airlock-sh/homebrew-tap", "gh auth setup-git"],
+        &["muzzle-sh/homebrew-tap", "gh auth setup-git"],
     );
 }
 
@@ -384,7 +384,7 @@ fn inst_008_install_sh_is_a_release_asset() {
         .expect("release.yml copies install.sh into out/");
     let sums = w.find("sha256sum * > SHA256SUMS").expect("SHA256SUMS");
     assert!(cp < sums, "install.sh is listed in SHA256SUMS");
-    let url = "https://github.com/airlock-sh/airlock/releases/latest/download/install.sh";
+    let url = "https://github.com/muzzle-sh/muzzle/releases/latest/download/install.sh";
     for f in ["README.md", "install.sh", "docs/llds/release.md"] {
         assert!(read(f).contains(url), "{f} uses the release-asset URL");
     }
@@ -393,8 +393,8 @@ fn inst_008_install_sh_is_a_release_asset() {
 // @spec REL-INST-002
 #[test]
 fn inst_002_cargo_install() {
-    let t: toml::Table = read("crates/airlock/Cargo.toml").parse().unwrap();
-    assert_eq!(t["bin"][0]["name"].as_str(), Some("airlock"));
+    let t: toml::Table = read("crates/muzzle/Cargo.toml").parse().unwrap();
+    assert_eq!(t["bin"][0]["name"].as_str(), Some("muzzle"));
     // Nothing goes to crates.io in v1: every workspace member is publish = false.
     let ws: toml::Table = read("Cargo.toml").parse().unwrap();
     for m in ws["workspace"]["members"].as_array().unwrap() {
@@ -406,7 +406,7 @@ fn inst_002_cargo_install() {
             "{m} must be publish = false"
         );
     }
-    let cmd = "cargo install --locked --git https://github.com/airlock-sh/airlock airlock";
+    let cmd = "cargo install --locked --git https://github.com/muzzle-sh/muzzle muzzle";
     assert!(read("docs/llds/release.md").contains(cmd));
     assert!(
         read("README.md").contains(cmd),
@@ -513,14 +513,14 @@ fn ci_005_post_release_smoke() {
         &r,
         &[
             "install.sh",
-            "airlock doctor",
-            "airlock run --non-interactive --",
+            "muzzle doctor",
+            "muzzle run --non-interactive --",
             "macos-26",
             "ubuntu-24.04",
         ],
     );
     let publish = r.find("gh release create").unwrap();
-    let smoke = r.find("airlock doctor").unwrap();
+    let smoke = r.find("muzzle doctor").unwrap();
     assert!(smoke > publish, "smoke test runs after publishing");
 }
 
@@ -645,7 +645,7 @@ fn compat_001_matrix() {
             "https://claude.ai/install.sh",
         ],
     );
-    // Claude Code must at least start under airlock on every live runner; turns that need a
+    // Claude Code must at least start under muzzle on every live runner; turns that need a
     // model reply skip without a key.
     let all = scenarios();
     let list = all["scenario"].as_array().unwrap();
@@ -868,7 +868,7 @@ fn net_001_no_own_connections() {
         "crates/sandbox-core/src",
         "crates/sandbox-linux/src",
         "crates/sandbox-macos/src",
-        "crates/airlock/src",
+        "crates/muzzle/src",
     ] {
         for f in walk(&repo().join(crate_dir)) {
             let s = std::fs::read_to_string(&f).unwrap_or_default();
@@ -971,15 +971,15 @@ fn repo_004_readme_order() {
     let r = read("README.md");
     let order = [
         "<div align=\"center\">",
-        "# airlock",
+        "# muzzle",
         "without trusting them",
         "img.shields.io/badge/license-Apache--2.0",
         "actions/workflows/ci.yml/badge.svg",
         "docs/guide.md",
-        "github.com/airlock-sh/airlock/discussions",
+        "github.com/muzzle-sh/muzzle/discussions",
         "</div>",
         "on the wire",
-        "airlock run -- <any-command>",
+        "muzzle run -- <any-command>",
         "L7 proxy",
         "hash-chained audit log",
         "Landlock + seccomp",
@@ -993,31 +993,31 @@ fn repo_004_readme_order() {
         "See it stop an attack",
         "demo/record.sh",
         "## Quickstart",
-        "brew install airlock-sh/tap/airlock",
+        "brew install muzzle-sh/tap/muzzle",
         "cd my-project",
-        "airlock run -- claude",
+        "muzzle run -- claude",
         "claude setup-token",
-        "airlock setup",
-        "airlock run -- <any-command>",
-        "airlock run -- claude",
-        "airlock init",
+        "muzzle setup",
+        "muzzle run -- <any-command>",
+        "muzzle run -- claude",
+        "muzzle init",
         "--yes",
-        "airlock secret set github",
-        "airlock secret set anthropic",
+        "muzzle secret set github",
+        "muzzle secret set anthropic",
         "## Walk away",
         "--non-interactive",
         "--dangerously-skip-permissions",
         "403",
-        "airlock sessions",
-        "airlock replay",
-        "airlock verify",
+        "muzzle sessions",
+        "muzzle replay",
+        "muzzle verify",
         "docs/guide.md",
         "## What gets stopped",
         "network.allow",
-        "airlock policy explain",
+        "muzzle policy explain",
         "ping",
         "## How it works",
-        "| airlock's pre-spawn setup",
+        "| muzzle's pre-spawn setup",
         "## Threat model",
         "## Install",
         "## Extending",
@@ -1031,7 +1031,7 @@ fn repo_004_readme_order() {
             .unwrap_or_else(|| panic!("README: {w:?} missing or out of order"));
         at += i + w.len();
     }
-    // Badges state facts only: no certification or service airlock doesn't have.
+    // Badges state facts only: no certification or service muzzle doesn't have.
     let header = &r[..r.find("</div>").unwrap()];
     for absent in ["openssf", "bestpractices", "discord", "hiring"] {
         assert!(!header.to_lowercase().contains(absent), "badge {absent}");
@@ -1039,12 +1039,12 @@ fn repo_004_readme_order() {
     // The quickstart's examples: the agent-agnostic claim, each backed by a compat scenario.
     let quick = &r[r.find("## Quickstart").unwrap()..r.find("## Walk away").unwrap()];
     for ex in [
-        "airlock run -- claude",
-        "airlock run -- codex",
-        "airlock run -- cursor-agent",
-        "airlock run -- openclaw",
-        "airlock run -- python",
-        "airlock run -- npx",
+        "muzzle run -- claude",
+        "muzzle run -- codex",
+        "muzzle run -- cursor-agent",
+        "muzzle run -- openclaw",
+        "muzzle run -- python",
+        "muzzle run -- npx",
     ] {
         assert!(quick.contains(ex), "quickstart example {ex:?}");
     }
@@ -1089,7 +1089,7 @@ fn repo_004_readme_order() {
             );
         }
     }
-    // `brew install airlock-sh/tap/airlock` names the formula in full, which Homebrew 7 takes as
+    // `brew install muzzle-sh/tap/muzzle` names the formula in full, which Homebrew 7 takes as
     // trusting it (one y/n prompt at a terminal); a separate `brew trust` step isn't needed.
     assert!(
         !r.contains("brew trust"),
@@ -1116,14 +1116,14 @@ fn repo_006_unattended_section() {
             "--non-interactive",
             "403",
             "exit 125",
-            "airlock policy trust",
-            "airlock guard review",
+            "muzzle policy trust",
+            "muzzle guard review",
             "own sandbox",
             "worktree",
             "--trust-policy",
             "passes through",
             "outside the agent",
-            "airlock sessions",
+            "muzzle sessions",
             "agent's exit status",
         ],
     );
@@ -1142,7 +1142,7 @@ fn repo_009_recipes() {
             "alias claude-safe=",
             "--trust-policy",
             "runs-on:",
-            "github.com/airlock-sh/airlock/discussions",
+            "github.com/muzzle-sh/muzzle/discussions",
         ],
     );
 }
@@ -1166,9 +1166,9 @@ fn repo_007_open_source_and_enterprise() {
 // @spec REL-REPO-008
 #[test]
 fn repo_008_policy_reference() {
-    let doc = read("docs/airlock-toml.md");
+    let doc = read("docs/muzzle-toml.md");
     has_all(
-        "docs/airlock-toml.md",
+        "docs/muzzle-toml.md",
         &doc,
         &[
             "## Stability",
@@ -1190,7 +1190,7 @@ fn repo_008_policy_reference() {
     has_all(
         "README",
         &r,
-        &["docs/airlock-toml.md", "version = 1", "only ever added"],
+        &["docs/muzzle-toml.md", "version = 1", "only ever added"],
     );
 }
 
@@ -1238,7 +1238,7 @@ fn compat_007_verdict() {
         verified: true,
     };
     assert!(verdict(&deny, &out(1, "", r#"{"rules":[{"id":"git-push-force"}]}"#)).is_ok());
-    // The failure this rule exists for: the command failed before reaching airlock.
+    // The failure this rule exists for: the command failed before reaching muzzle.
     assert!(verdict(&deny, &out(128, "fatal: cannot change to 'repo'", "")).is_err());
     assert!(
         verdict(&deny, &out(0, "", "git-push-force")).is_err(),
@@ -1246,7 +1246,7 @@ fn compat_007_verdict() {
     );
     assert!(
         verdict(&deny, &out(125, "", "git-push-force")).is_err(),
-        "airlock abort"
+        "muzzle abort"
     );
     // cargo exits 101 on ordinary errors, so 101 alone isn't a panic.
     let cargo = Expect {
@@ -1349,7 +1349,7 @@ fn compat_009_parallel_sessions() {
     assert!(s["parallel"].as_integer().unwrap() >= 3);
     assert!(strings(s, "modes").contains(&"fixture".to_string()));
     let c = s["command"].as_str().unwrap();
-    assert!(c.contains("$AIRLOCK_SESSION") && c.contains("$TMPDIR"));
+    assert!(c.contains("$MUZZLE_SESSION") && c.contains("$TMPDIR"));
 }
 
 // @spec REL-REPO-005
@@ -1359,7 +1359,7 @@ fn repo_005_demo() {
     let p = repo().join("demo/record.sh");
     assert!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o111 != 0);
     let s = read("demo/record.sh");
-    has_all("demo/record.sh", &s, &["asciinema", "airlock run"]);
+    has_all("demo/record.sh", &s, &["asciinema", "muzzle run"]);
     let agent = read("demo/fake-agent.sh");
     has_all(
         "demo/fake-agent.sh",
@@ -1446,7 +1446,7 @@ fn ci_006_release_dry_run() {
     );
     // The dry run keeps the packaging and smoke-tests the archives it built.
     for m in [
-        "codesign --sign - --force airlock",
+        "codesign --sign - --force muzzle",
         "SHA256SUMS",
         "name: dist",
         "smoke-archives",
@@ -1469,17 +1469,17 @@ fn inst_009_deb_rpm_contents() {
         "packaging/nfpm/nfpm.yaml",
         &n,
         &[
-            "name: airlock",
-            "dst: /usr/bin/airlock",
-            "dst: /usr/share/doc/airlock/LICENSE",
-            "dst: /usr/share/doc/airlock/NOTICE",
-            "dst: /usr/share/doc/airlock/THIRD_PARTY_LICENSES.html",
-            "dst: /usr/share/bash-completion/completions/airlock",
-            "dst: /usr/share/fish/vendor_completions.d/airlock.fish",
+            "name: muzzle",
+            "dst: /usr/bin/muzzle",
+            "dst: /usr/share/doc/muzzle/LICENSE",
+            "dst: /usr/share/doc/muzzle/NOTICE",
+            "dst: /usr/share/doc/muzzle/THIRD_PARTY_LICENSES.html",
+            "dst: /usr/share/bash-completion/completions/muzzle",
+            "dst: /usr/share/fish/vendor_completions.d/muzzle.fish",
             // zsh's completion dir differs: Debian's fpath has vendor-completions, Fedora's
             // site-functions.
-            "dst: /usr/share/zsh/vendor-completions/_airlock",
-            "dst: /usr/share/zsh/site-functions/_airlock",
+            "dst: /usr/share/zsh/vendor-completions/_muzzle",
+            "dst: /usr/share/zsh/site-functions/_muzzle",
         ],
     );
     for no in ["depends:", "scripts:", "postinstall", "preinstall"] {
@@ -1535,20 +1535,20 @@ fn inst_009_packages_from_non_executable_binaries() {
         root.join("packaging/nfpm/nfpm.yaml"),
     )
     .unwrap();
-    // A stand-in airlock that answers `version` and `completions`, without the exec bit.
+    // A stand-in muzzle that answers `version` and `completions`, without the exec bit.
     let bin = |name: &str| {
         let p = t.path().join(name);
-        std::fs::write(&p, "#!/bin/sh\necho \"airlock $1 $2\"\n").unwrap();
+        std::fs::write(&p, "#!/bin/sh\necho \"muzzle $1 $2\"\n").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
         p
     };
-    let (x86, arm) = (bin("airlock-x86"), bin("airlock-arm"));
+    let (x86, arm) = (bin("muzzle-x86"), bin("muzzle-arm"));
     // A stub nfpm that writes one file per package.
     let stubs = t.path().join("stubs");
     std::fs::create_dir_all(&stubs).unwrap();
     std::fs::write(
         stubs.join("nfpm"),
-        "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in --packager) k=$2;; --target) d=$2;; esac; shift; done\ntouch \"$d/airlock_${NFPM_ARCH}.$k\"\n",
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in --packager) k=$2;; --target) d=$2;; esac; shift; done\ntouch \"$d/muzzle_${NFPM_ARCH}.$k\"\n",
     )
     .unwrap();
     std::fs::set_permissions(stubs.join("nfpm"), std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1578,10 +1578,10 @@ fn inst_009_packages_from_non_executable_binaries() {
     assert_eq!(
         made,
         [
-            "airlock_amd64.deb",
-            "airlock_amd64.rpm",
-            "airlock_arm64.deb",
-            "airlock_arm64.rpm"
+            "muzzle_amd64.deb",
+            "muzzle_amd64.rpm",
+            "muzzle_arm64.deb",
+            "muzzle_arm64.rpm"
         ]
     );
     // The inputs are left as they arrived.
@@ -1647,9 +1647,9 @@ fn inst_012_flake() {
             "makeRustPlatform",
             "buildRustPackage",
             "lockFile = ./Cargo.lock",
-            "\"-p\" \"airlock\"",
+            "\"-p\" \"muzzle\"",
             "doCheck = false",
-            "AIRLOCK_BUILD_COMMIT",
+            "MUZZLE_BUILD_COMMIT",
             "self.shortRev or self.dirtyShortRev or \"unknown\"",
             "\"x86_64-linux\"",
             "\"aarch64-linux\"",
@@ -1672,16 +1672,16 @@ fn inst_013_aur_pkgbuild() {
         "packaging/aur/PKGBUILD",
         &p,
         &[
-            "pkgname=airlock-bin",
+            "pkgname=muzzle-bin",
             "arch=('x86_64' 'aarch64')",
-            "provides=('airlock')",
-            "conflicts=('airlock')",
-            "https://github.com/airlock-sh/airlock/releases/download/v${pkgver}/airlock-x86_64-unknown-linux-musl.tar.gz",
-            "https://github.com/airlock-sh/airlock/releases/download/v${pkgver}/airlock-aarch64-unknown-linux-musl.tar.gz",
+            "provides=('muzzle')",
+            "conflicts=('muzzle')",
+            "https://github.com/muzzle-sh/muzzle/releases/download/v${pkgver}/muzzle-x86_64-unknown-linux-musl.tar.gz",
+            "https://github.com/muzzle-sh/muzzle/releases/download/v${pkgver}/muzzle-aarch64-unknown-linux-musl.tar.gz",
             "sha256sums_x86_64=",
             "sha256sums_aarch64=",
-            "\"$pkgdir/usr/bin/airlock\"",
-            "/usr/share/licenses/airlock-bin/",
+            "\"$pkgdir/usr/bin/muzzle\"",
+            "/usr/share/licenses/muzzle-bin/",
             "completions bash",
             "completions zsh",
             "completions fish",
@@ -1700,13 +1700,13 @@ fn inst_014_readme_install_order() {
     let s = &r[at..end];
     let mut from = 0;
     for w in [
-        "brew install airlock-sh/tap/airlock",
+        "brew install muzzle-sh/tap/muzzle",
         "releases/latest/download/install.sh | sh",
-        "sudo apt install ./airlock_",
-        "sudo dnf install ./airlock-",
-        "yay -S airlock-bin",
-        "nix run github:airlock-sh/airlock",
-        "cargo install --locked --git https://github.com/airlock-sh/airlock airlock",
+        "sudo apt install ./muzzle_",
+        "sudo dnf install ./muzzle-",
+        "yay -S muzzle-bin",
+        "nix run github:muzzle-sh/muzzle",
+        "cargo install --locked --git https://github.com/muzzle-sh/muzzle muzzle",
     ] {
         let i = s[from..]
             .find(w)
@@ -1762,9 +1762,9 @@ fn ci_007_package_smoke() {
             "sudo apt-get install -y \"./$f\"",
             "fedora:latest",
             "dnf install -y",
-            "/usr/bin/airlock version",
-            "/usr/bin/airlock doctor",
-            "/usr/share/doc/airlock/LICENSE",
+            "/usr/bin/muzzle version",
+            "/usr/bin/muzzle doctor",
+            "/usr/share/doc/muzzle/LICENSE",
             "run --non-interactive",
         ],
     );
@@ -1786,7 +1786,7 @@ fn ci_008_nix_build() {
             "ubuntu-24.04",
             "macos-15",
             "nix build",
-            "./result/bin/airlock version",
+            "./result/bin/muzzle version",
         ],
     );
     let uses = j
@@ -1817,7 +1817,7 @@ fn ci_009_journeys_on_hosted_runners() {
             "ubuntu-24.04",
             "macos-15",
             "fail-fast: false",
-            "AIRLOCK_BUILD_COMMIT=journey-rebuilt",
+            "MUZZLE_BUILD_COMMIT=journey-rebuilt",
             "sudo JOURNEY_THROWAWAY=1 bash journeys/guest.sh",
         ],
     );
@@ -1831,7 +1831,7 @@ fn ci_009_journeys_on_hosted_runners() {
         &guest,
         &[
             "JOURNEY_THROWAWAY",
-            "/etc/airlock-journey-vm",
+            "/etc/muzzle-journey-vm",
             "journey-xtask journeys",
         ],
     );

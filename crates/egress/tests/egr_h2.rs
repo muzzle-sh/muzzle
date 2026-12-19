@@ -280,7 +280,7 @@ impl ProxyHooks for Hooks {
         if req.target == "/deny" {
             return Verdict::Deny {
                 reason: "gate_rule".into(),
-                body: "airlock: denied".into(),
+                body: "muzzle: denied".into(),
             };
         }
         Verdict::Allow(None)
@@ -354,6 +354,7 @@ fn start(scrub: bool) -> Env {
             dns: DnsConfig::default(),
             dialer: dial.clone(),
             peer_ports: None,
+            loopback: None,
             peek_timeout: egress::mode::PEEK_TIMEOUT,
         },
         hooks.clone(),
@@ -385,7 +386,7 @@ impl Env {
         c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         let auth = base64::Engine::encode(
             &base64::engine::general_purpose::STANDARD,
-            format!("airlock:{TOKEN}"),
+            format!("muzzle:{TOKEN}"),
         );
         write!(
             c,
@@ -685,7 +686,7 @@ fn h2_004_host_must_equal_authority() {
             .insert("host", "evil.example.com".parse().unwrap());
         let (st, h, _, _) = fetch(&mut send, r).await.unwrap();
         assert_eq!(st, 400);
-        assert_eq!(h["x-airlock-denied"], "malformed_request");
+        assert_eq!(h["x-muzzle-denied"], "malformed_request");
         let mut r = get("/same");
         r.headers_mut().insert("host", HOST.parse().unwrap());
         assert_eq!(fetch(&mut send, r).await.unwrap().0, 200, "equal is fine");
@@ -711,7 +712,7 @@ fn h2_005_connect_refused_and_not_advertised() {
             .unwrap();
         let (st, h, _, _) = fetch(&mut send, r).await.unwrap();
         assert_eq!(st, 405);
-        assert_eq!(h["x-airlock-denied"], "h2_connect_unsupported");
+        assert_eq!(h["x-muzzle-denied"], "h2_connect_unsupported");
     });
     assert!(up.reqs.lock().unwrap().is_empty());
 }
@@ -747,8 +748,8 @@ fn h2_007_denial_answers_its_stream_only() {
         let (mut send, _) = e.h2().await;
         let (st, h, body, _) = fetch(&mut send, get("/deny")).await.unwrap();
         assert_eq!(st, 403);
-        assert_eq!(h["x-airlock-denied"], "gate_rule");
-        assert_eq!(body, b"airlock: denied");
+        assert_eq!(h["x-muzzle-denied"], "gate_rule");
+        assert_eq!(body, b"muzzle: denied");
         assert_eq!(fetch(&mut send, get("/after")).await.unwrap().0, 200);
     });
     let reqs = up.reqs.lock().unwrap();
@@ -887,7 +888,7 @@ fn h2_011_upstream_reset_and_failure() {
             .unwrap()
             .unwrap();
         assert_eq!(st, 502);
-        assert_eq!(h["x-airlock-denied"], "upstream_closed");
+        assert_eq!(h["x-muzzle-denied"], "upstream_closed");
     });
 }
 

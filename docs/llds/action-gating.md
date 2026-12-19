@@ -15,7 +15,7 @@ Guiding principles:
 
 1. **Policy decides first; the human decides the rest; silence means no.** Explicit `deny` is final. Unknown cases ask an interactive developer. They are denied when there is no developer to ask or no answer comes.
 2. **Never crash the agent.** A denial is an ordinary HTTP error the agent can read (`403` with a reason). A paused request simply waits.
-3. **Prompts can't be forged, forced or fat-fingered.** Only airlock draws them, and input goes only to airlock while one is open. Typing that was in flight when a prompt appeared can't answer it, and an agent can't flood the developer into approving.
+3. **Prompts can't be forged, forced or fat-fingered.** Only muzzle draws them, and input goes only to muzzle while one is open. Typing that was in flight when a prompt appeared can't answer it, and an agent can't flood the developer into approving.
 4. **No execution of agent-controlled content by the supervisor.** The guard and the push classifier parse git files with a library. They never run `git`, never follow symlinks the agent planted, and never trust files the agent could forge.
 
 ## Network Access Decisions
@@ -36,7 +36,12 @@ When a `CONNECT` or forward request targets a host with no matching `network.all
 | Developer denied this key twice already this session | `deny` (`auto_denied_repeat`) |
 | Otherwise | **Prompt** (see *Break-Glass Prompt*) |
 
-`network.unknown` defaults to `"prompt"`. Its merge is most-restrictive: any layer that sets `"deny"` wins. **The project layer may set only `"deny"`**, so a repo can make policy stricter but never turn prompting into silent allowing.
+`network.unknown` defaults to `"deny"`: an unknown host is refused at once, with no prompt. The point of muzzle is that nobody babysits the agent, and a prompt per unfamiliar host is the main source of decision fatigue (TinyMetrics run 2026-12-19). A developer who prefers to approve hosts one by one sets `network.unknown = "prompt"` in the user config. Its merge is most-restrictive: any layer that sets `"deny"` wins, and `"prompt"` applies only when some layer sets it and none sets `"deny"`. **The project layer may set only `"deny"`**, so a cloned repo can never turn prompting back on.
+
+**Denied without a prompt, the developer still learns about it.** For each host refused as `not_allowlisted`, once per session:
+- the agent's client gets the denial body `muzzle: <host> isn't allowed in this session (add it to network.allow in muzzle.toml, or set network.unknown = "prompt" in your user config to be asked)`, so the agent reports a clear reason instead of retrying;
+- in an interactive session, a one-line notice is drawn through the prompt overlay: `denied <host> (not allowed in this session)`. It takes no input and stays up for 3 s, or until a real prompt is waiting; the agent's output is held only while it is up;
+- the session-end summary lists the host under *denied hosts*, with the `network.allow` line to add.
 
 A session approval or permanent allowlisting of a host is an **exact-host** grant, so it never covers other names under a wildcard. A hostname that resolves to a private address is reachable only through an exact `network.allow` entry: an `a` allowlisting counts, because it writes one; approve-once and session approvals don't, because the prompt couldn't show the address (EGR address classification).
 
@@ -88,6 +93,20 @@ Every decision is recorded as `gate.decision` (AUD), with rule ids, class, outco
 - The document is a mutation when **any** top-level operation definition starts with `mutation` (or `subscription`, treated as mutation). The shorthand `{ … }` and `query` operations are queries. `operationName` isn't trusted to pick one operation: if any operation in the document is a mutation, the request is a mutation.
 - A document the lexer can't parse counts as a mutation.
 
+#### Routine writes on the project's own repositories
+
+Opening a pull request is GraphQL (`gh pr create` sends `createPullRequest`), so gating every mutation made the most ordinary step of agent work ask. A mutation now goes through without asking when it is **routine** and **every object it names belongs to one of the project's repositories**; anything else keeps `github-graphql-mutation`.
+
+- **Routine fields** (the top-level fields of the mutation operation; every field must be on the list): `createPullRequest`, `updatePullRequest`, `markPullRequestReadyForReview`, `convertPullRequestToDraft`, `requestReviews`, `addPullRequestReview`, `submitPullRequestReview`, `addPullRequestReviewComment`, `addPullRequestReviewThread`, `addComment`, `updateIssueComment`, `createIssue`, `updateIssue`, `addLabelsToLabelable`, `removeLabelsFromLabelable`, `addAssigneesToAssignable`, `addReaction`, `removeReaction`. Not routine, so still asking: merging, closing, deleting, anything on settings, access, branches or protection, and every field not on the list.
+- **The project's repositories** are the GitHub remotes read at session start (GATE-PUSH-009) plus `[gating] push_repos`.
+- **Which objects a mutation names.** GraphQL addresses objects by opaque node ID, so muzzle collects every ID the mutation passes: each string under an input key ending in `Id` or `Ids`, from the JSON `variables` and from literal arguments in the operation text. It resolves them with one read-only query of its own, `nodes(ids: …)` asking each node's repository `nameWithOwner`, sent to `api.github.com` before the mutation leaves the proxy. Results are cached per ID for the session.
+- **People are references, not targets.** An ID that resolves to a user, bot, organization or team (a reviewer or an assignee) doesn't count against the mutation, but at least one ID must be in the project's repositories.
+- **The lookup goes through muzzle's own proxy**, without an `Authorization` header, so the session's GitHub credential is injected the usual way (CRED § `substitute`) and the query is audited like any other request. On Linux muzzle publishes the lookup's source port to the proxy's peer check (EGR-AUTH-005) for the length of the request.
+- **Fail closed.** The rule asks (and an unattended session denies) when: a field isn't routine; an ID can't be resolved or belongs to another repository; the body is a batch, the variables aren't an object, the text has fragments or directives, or a literal ID contains an escape; or the lookup fails or takes more than 3 s. Failed lookups aren't cached, so the next mutation tries again.
+- **Why an exfiltration channel stays shut.** A comment or issue on someone else's public repository can carry a secret out just like a push can, so routine writes go through only on the project's own repositories, like pushes (GATE-PUSH-011).
+
+The REST API gets the same line. Write requests (`POST`, `PATCH`, `PUT`) to `api.github.com/repos/{owner}/{repo}/…` on a repository that isn't one of the project's ask under the built-in rule `github-rest-foreign-write` (write, prompt). Writes on the project's own repositories pass as before, except for the paths the other built-in rules already gate.
+
 ### Built-in rules (base layer)
 
 | `id` | Match | Class | Action |
@@ -122,12 +141,25 @@ Each command is classified:
 - **`delete`:** new-oid is all zeros.
 - **`protected_ref`:** the ref matches a protected pattern.
 - **`non_fast_forward`:** old-oid is non-zero and isn't an ancestor of new-oid. Decided by the ancestry walk below.
+- **`foreign_repo`:** the push goes to a repository that isn't one of the project's remotes (below). Unlike the others, this is decided per request, not per command.
+
+#### Pushes outside the project's remotes
+
+A prompt-injected agent with a valid token can copy the code, or a secret, into a repository the developer can write but the project doesn't use: their own public repo, a fork, a fresh one. Gating `main` doesn't help there; the push is to a new repo's feature branch. So by default a push is expected to go to one of the project's remotes, and anything else prompts.
+
+- **The project's remotes are read once, at session start,** from the effective git config of the project repository (`<gitdir>/config`, `config.worktree` and in-project includes, the same files the Project Guard snapshots), with muzzle's own parser; `git` is not executed. Every `remote.<name>.url` and `remote.<name>.pushurl` counts. The agent can add a remote during the session (`remote.*.url` is not a guarded key, so `git remote add` keeps working), but the snapshot doesn't change: a push to it prompts.
+- **Matching.** A remote URL in any of git's forms (`https://host/owner/repo.git`, `ssh://git@host/owner/repo`, `git@host:owner/repo`) is reduced to `host` and repository path. A push request (`POST <path>/git-receive-pack`) is reduced the same way from its host and the path before `/git-receive-pack`. Both are compared after dropping any `user@` part (`https://oauth2@github.com/...`), lowercasing the host, removing one trailing `.git` and one trailing `/`, and percent-decoding the path. Port 443 and a missing port are the same. The path is compared case-sensitively except on `github.com`, `gitlab.com` and `bitbucket.org`, which treat owner and repo names case-insensitively.
+- **More repos, by config:** `[gating] push_repos`, a list of `host/path` globs (`github.com/acme/*`), unioned across layers like `protected_refs`. A project file may add to it only after review (it is a trust-gated policy edit like any other project change).
+- **Built-in rule `git-push-foreign-repo`**, class `write`, action `prompt`. In a non-interactive session the prompt resolves to deny (GATE-NI). `allow_session` keys on the repository path, so one approval covers further pushes to that repo in the session.
+- **No repository, or no remotes:** every push is foreign and prompts. A session started outside a git repo that later runs `git init` and `git remote add` gets one prompt per new repo.
+- **Renamed repositories ask once.** When a remote points at a repository's old name, the host redirects git's first request and git sends the push to the new name, which isn't a recorded remote. Updating the remote URL (`git remote set-url`) before the session ends it.
+- **Fetch and clone are unaffected** (`git-upload-pack`), as is the GitHub API; `github-repo-create`, `github-gists` and the GraphQL mutation rule cover the API side.
 
 #### Ancestry walk (forgery-resistant)
 
 The agent can write anything in `{project}/.git`, so the walk trusts nothing that isn't content-addressed:
 
-- It reads commit objects **only** from loose objects and pack files (index v2, offset and ref deltas) in the project's object directory, with airlock's own read-only object reader.
+- It reads commit objects **only** from loose objects and pack files (index v2, offset and ref deltas) in the project's object directory, with muzzle's own read-only object reader.
 - **It verifies every object's hash on read**, so a forged loose object can't claim a parent it doesn't have.
 - It **ignores**:
   - the commit-graph file;
@@ -152,7 +184,7 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 3. **Draw** a framed box at the bottom of the screen:
 
 ```
-┌─ airlock [K7QF] ───────────────────────────────────────────────┐
+┌─ muzzle [K7QF] ───────────────────────────────────────────────┐
 │ node (pid 4121) wants to reach  api.example.com:443            │
 │ reason: [builtin] domain not in allowlist                      │
 │                                                                │
@@ -163,9 +195,9 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 
    - **Action prompts** show the class, method, host and concrete path, the matched rule ids, and each rule's `reason`. For example: `destructive: DELETE api.github.com/repos/acme/app`.
    - **Private IP literals** add the line `private network address (10.1.2.3)`. Hostnames aren't resolved before the prompt, so it shows no address for them.
-   - **Sigil.** `[K7QF]` is the **session sigil**: 4 random characters, also printed in airlock's startup line. Text the agent printed earlier can't carry the right sigil, so a box without it isn't an airlock prompt.
+   - **Sigil.** `[K7QF]` is the **session sigil**: 4 random characters, also printed in muzzle's startup line. Text the agent printed earlier can't carry the right sigil, so a box without it isn't a muzzle prompt.
    - **Sanitized text.** Every agent- or policy-controlled string (host, path, process name, reason) is shown with control, bidi and zero-width characters escaped as `\u{…}`. Each is capped in length (host 253, path 120, reason 160 characters, middle-truncated with `…`).
-   - **Provenance.** Each `reason` is prefixed with the layer that supplied it: `[builtin]`, `[preset]`, `[managed]`, `[user]`, `[project]`. Repo-supplied text can't pose as airlock's own.
+   - **Provenance.** Each `reason` is prefixed with the layer that supplied it: `[builtin]`, `[preset]`, `[managed]`, `[user]`, `[project]`. Repo-supplied text can't pose as muzzle's own.
 4. **Arm input.** For the first **400 ms** after drawing, all input is discarded. After that, input is decoded:
    - escape sequences (CSI, SS3, OSC, DCS) and bracketed-paste content are discarded whole;
    - only single keypresses are recognized.
@@ -182,7 +214,7 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 |---|---|---|
 | `o` | `approve_once`: this request only | `approve_once`: this request only |
 | `s` | `allow_session`: the session key is added to the overlay | `allow_session`: the session key is added to the overlay |
-| `a`, then `Enter` | `allowlist`: persist the exact host (with port, if not 443) to the project's `network.allow` through POL's writer. If that creates `airlock.toml` in a preset-hinted session, the file also records the preset (POL-PERSIST-006). | **Not offered.** A rule's prompt can't be removed from the project layer (most-restrictive-wins), and allowing destructive actions permanently is a policy edit, not a break-glass choice. |
+| `a`, then `Enter` | `allowlist`: persist the exact host (with port, if not 443) to the project's `network.allow` through POL's writer. If that creates `muzzle.toml` in a preset-hinted session, the file also records the preset (POL-PERSIST-006). | **Not offered.** A rule's prompt can't be removed from the project layer (most-restrictive-wins), and allowing destructive actions permanently is a policy edit, not a break-glass choice. |
 | `d`, `Esc`, `Ctrl-C`, `Ctrl-Z`, `Ctrl-D` | `deny`, recorded as `user_cancelled` | `deny`, recorded as `user_cancelled` |
 | timeout | `deny` (`timeout`) | `deny` (`timeout`) |
 
@@ -205,7 +237,7 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 | shown | timeout | `deny` (`timeout`) |
 | any | session becomes degraded | every queued and shown prompt resolves `deny` (`audit_degraded`), and the overlay closes |
 | any | shutdown begins, or the agent exits | every prompt resolves `deny` (`shutdown`), and the overlay closes before PROC restores the terminal |
-| shown | airlock receives `SIGTSTP` | the overlay closes, and the prompt goes back to the head of the queue. On `SIGCONT` it is redrawn with a fresh timeout and a fresh 400 ms input guard. |
+| shown | muzzle receives `SIGTSTP` | the overlay closes, and the prompt goes back to the head of the queue. On `SIGCONT` it is redrawn with a fresh timeout and a fresh 400 ms input guard. |
 
 Every resolution is recorded in `gate.decision`, including `cancelled`, `timeout` and `shutdown`.
 
@@ -216,7 +248,7 @@ Every resolution is recorded in `gate.decision`, including `cancelled`, `timeout
 - **Repeated denials.** After the developer denies the same key twice in a session, later requests for it are denied without prompting (`auto_denied_repeat`).
 - **Flood guard.**
   - **Trigger:** more than **10 prompts shown** within 60 s. Deduplicated and auto-denied requests don't count.
-  - **Effect:** for the next 5 minutes, everything that would prompt is denied (`auto_denied_flood`). One notice appears on the overlay: `airlock: too many requests needing approval; auto-denying for 5 min — [k] keep prompting`.
+  - **Effect:** for the next 5 minutes, everything that would prompt is denied (`auto_denied_flood`). One notice appears on the overlay: `muzzle: too many requests needing approval; auto-denying for 5 min — [k] keep prompting`.
   - **Override:** pressing `k` (after the 400 ms guard) ends the auto-deny period. The override is recorded in `gate.decision`.
 - **Queue cap.** At most 32 queued keys. Beyond that, new prompt-requiring requests are denied with `prompt_queue_full`.
 
@@ -256,14 +288,14 @@ Every guard operation on `{project}` uses **directory handles opened at session 
 - operations relative to those handles (`openat`, `unlinkat`, `renameat`), with `O_NOFOLLOW` on every final component.
 
 The guard never follows a symlink the agent could have planted. Its own storage is `<state dir>/guard/<session>/`, a protected path the agent can't touch:
-- snapshots of hook and config bytes, in one file `snapshot` (records `<name>\t<len>\n<bytes>\n`), written once at session start and again when the guarded set is re-resolved. Its `project` record holds the project dir's device, inode and path, so a later `airlock guard review` can check it is acting on the same directory;
+- snapshots of hook and config bytes, in one file `snapshot` (records `<name>\t<len>\n<bytes>\n`), written once at session start and again when the guarded set is re-resolved. Its `project` record holds the project dir's device, inode and path, so a later `muzzle guard review` can check it is acting on the same directory;
 - quarantined files, in `quarantine/`, created on first use: each quarantined hook's bytes or link text, and each reverted config file's agent version;
 - `quarantine/manifest`, one record per quarantined item, appended as it is quarantined: `<n> <kind> <mode, octal> <file name length> <path length>\n<file name><path relative to {project}>\n`, where kind is `hook`, `link` or `config`;
 - `quarantine/resolved`, one line `<n> <outcome>` per item a review decided (`restored` or `kept_blocked`). An item is **unresolved** if it is the latest manifest record for its path and has no line here. A non-interactive session leaves everything unresolved.
 
 ### Mechanism
 
-- **Snapshot at session start.** For each guarded file, record its bytes (hooks and config) or its hash (review category), plus mode, inode and, for symlinks, the link text. Config files are parsed by airlock's own git-config reader: no execution, and no includes resolved outside `{project}`.
+- **Snapshot at session start.** For each guarded file, record its bytes (hooks and config) or its hash (review category), plus mode, inode and, for symlinks, the link text. Config files are parsed by muzzle's own git-config reader: no execution, and no includes resolved outside `{project}`.
 - **Watching.**
   - Linux: inotify on the hooks dir, `<gitdir>`, each worktree dir, the dirs of included config files, `{project}` and each review-category dir, for `IN_CREATE`, `IN_MODIFY`, `IN_ATTRIB`, `IN_MOVED_TO`, `IN_MOVED_FROM`, `IN_DELETE`, `IN_CLOSE_WRITE`.
   - macOS: kqueue `EVFILT_VNODE` on the same directories and files. Directory watches catch atomic rename-over writes, such as git's `config.lock` → `config`.
@@ -288,7 +320,7 @@ The guard never follows a symlink the agent could have planted. Its own storage 
 
   Records `guard.revert` with reason `gitdir_changed`.
 - **Final sweep.** At shutdown, before PROC restores the terminal, every guarded file is compared with its snapshot again and the same actions are applied. Changes the watcher missed are still caught.
-- **Leftovers from a crash.** At session start, if `<state dir>/guard/` holds unresolved quarantine items from a session with no seal, the developer is told how many and how to run `airlock guard review <session>`.
+- **Leftovers from a crash.** At session start, if `<state dir>/guard/` holds unresolved quarantine items from a session with no seal, the developer is told how many and how to run `muzzle guard review <session>`.
 
 **Residual window.** Between the agent's write and the watcher's reaction (milliseconds), a developer running `git commit` in *another* terminal could execute the new hook. This is documented. Closing it would need a deny inside `{project}`, which Landlock can't express.
 
@@ -300,9 +332,9 @@ The guard never follows a symlink the agent could have planted. Its own storage 
 
 The outcome of each item is recorded in a `guard.review` event.
 
-**Non-interactive:** no overlay. The stderr summary names the counts and `airlock guard review <session>`, and blocked items stay blocked.
+**Non-interactive:** no overlay. The stderr summary names the counts and `muzzle guard review <session>`, and blocked items stay blocked.
 
-**Later, offline (`airlock guard review`).** GATE lists the stored sessions with their unresolved counts and reviews one from its stored state alone:
+**Later, offline (`muzzle guard review`).** GATE lists the stored sessions with their unresolved counts and reviews one from its stored state alone:
 - It opens `{project}` `O_DIRECTORY|O_NOFOLLOW` and refuses unless its device and inode match the `project` record.
 - Each unresolved item gets the same overlay, choices and default as at session end (keep blocked; `r` then `Enter` restores the agent's version). Restoring walks to the item's parent from the project handle, never following a symlink, and writes through an exclusive temp file renamed into place (a hook symlink is recreated as a link).
 - Each outcome is appended to `quarantine/resolved`. The session's log is sealed, so no audit event is written; the `resolved` file is the record.
@@ -346,7 +378,7 @@ The outcome of each item is recorded in a `guard.review` event.
 
 ### Cascade obligations
 - PROC: `pause_output()` must stop at a VT ground-state boundary, and the relay must track the agent's terminal modes for the postamble (applied to PROC in this batch).
-- CLI (Batch 4): `airlock guard review <session>`.
+- CLI (Batch 4): `muzzle guard review <session>`.
 
 ### Deferred
 1. Rule packs for cloud CLIs (GCP and Azure REST deletes). AWS needs SigV4-aware parsing, which also blocks credential substitution (CRED).

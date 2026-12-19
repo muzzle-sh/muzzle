@@ -1,4 +1,4 @@
-# High-Level Design: airlock
+# High-Level Design: muzzle
 
 ## Problem
 
@@ -11,13 +11,13 @@ Existing mitigations don't fit how developers work:
 
 ## Approach
 
-A single self-contained static binary wraps any agent with a one-word prefix (`airlock run -- <command>`) and places it in an OS-native sandbox:
+A single self-contained static binary wraps any agent with a one-word prefix (`muzzle run -- <command>`) and places it in an OS-native sandbox:
 
-1. **OS-level containment.** The filesystem is limited to the project directory plus the toolchains it needs, and credential stores are denied. Network egress is forced through airlock's own inspection layer, with no direct sockets, raw DNS, or local service escapes.
-2. **Out-of-process credentials.** The agent only ever sees placeholder secrets. airlock swaps in the real credential at the network boundary, and only when the request goes to that credential's bound destination.
-3. **Action-level guardrails with break-glass.** Destructive or unapproved actions are paused, not crashed. The developer gets an instant terminal prompt: approve once, allowlist, or deny.
+1. **OS-level containment.** The filesystem is limited to the project directory plus the toolchains it needs, and credential stores are denied. Network egress is forced through muzzle's own inspection layer, with no direct sockets, raw DNS, or local service escapes.
+2. **Out-of-process credentials.** The agent only ever sees placeholder secrets. muzzle swaps in the real credential at the network boundary, and only when the request goes to that credential's bound destination.
+3. **Action-level guardrails with break-glass, without babysitting.** Routine work never asks: package registries, the agent's API, and pushes, pull requests, comments and reviews on the project's own repositories go through. Destructive actions and writes outside the project's repositories are paused, not crashed: the developer gets an instant terminal prompt (approve once, for the session, or deny), and an unattended session denies them. A host that isn't allowed is denied at once with a clear error and listed at session end; asking about unknown hosts is an opt-in.
 4. **Tamper-evident audit.** Every policy decision is recorded per session, can be replayed offline, and can be exported with secrets redacted.
-**Primary use: unattended runs and many agents.** airlock is built first for agents that run without a person watching each step: an autonomous run, or an orchestrator launching workers and sub-agents in parallel. It is not a shell wrapper that asks about every command. Each `airlock run` is its own session with kernel containment, per-session staged config, placeholder credentials and a sealed audit log. Presets and the policy's allowlist let routine work (model APIs, package registries, git) run with no prompts. Prompts are the exception, for unlisted hosts and high-risk actions. A session without a terminal fails closed: what would prompt is denied at once with a reason the agent can read, nothing waits for input, and the developer reviews afterwards with `airlock sessions`, `airlock replay` and `airlock guard review`.
+**Primary use: unattended runs and many agents.** muzzle is built first for agents that run without a person watching each step: an autonomous run, or an orchestrator launching workers and sub-agents in parallel. It is not a shell wrapper that asks about every command. Each `muzzle run` is its own session with kernel containment, per-session staged config, placeholder credentials and a sealed audit log. Presets and the policy's allowlist let routine work (model APIs, package registries, git) run with no prompts. Prompts are the exception, for unlisted hosts and high-risk actions. A session without a terminal fails closed: what would prompt is denied at once with a reason the agent can read, nothing waits for input, and the developer reviews afterwards with `muzzle sessions`, `muzzle replay` and `muzzle guard review`.
 
 5. **Extension seams for an enterprise layer.** Two traits in `sandbox-core` — `PolicyProvider` (where policy comes from) and `AuditSink` (where audit events go) — with default local-file implementations in v1. A future closed-source control plane supplies its own implementations without touching core CLI code.
 
@@ -26,23 +26,23 @@ A single self-contained static binary wraps any agent with a one-word prefix (`a
 - **Individual engineers at large companies and frontier AI labs** who want to run coding agents safely on a work laptop today, without filing a procurement or InfoSec ticket. They need install-to-protected in under 60 seconds, no daemon, no root, and no broken `git`/`cargo`/`npm`/`pip`.
 - **Developers running agents unattended or in parallel** (background runs, orchestrators that spawn worker agents and sub-agents), who need each run contained and auditable without anyone answering prompts.
 - **Security-minded OSS developers and skeptical reviewers** (the Hacker News audience) who will read the code, run `make bench`, and try to break the sandbox. They need verifiable claims, a fail-closed posture, and a credible `SECURITY.md`.
-- **(Indirect) Platform/security teams**, who are not served by v1 but must find a clean seam to manage airlock centrally later.
+- **(Indirect) Platform/security teams**, who are not served by v1 but must find a clean seam to manage muzzle centrally later.
 
 ## Goals
 
-1. **Drop-in wrapping**: any agent runs under `airlock run -- <cmd>` with zero source changes. `airlock init` auto-detects the environment and writes a working policy for popular agents in under 30 s.
-2. **Blast-radius containment**: by default, filesystem access is limited to the project directory plus required toolchains, credential directories are denied, and all egress goes through airlock.
+1. **Drop-in wrapping**: any agent runs under `muzzle run -- <cmd>` with zero source changes. `muzzle init` auto-detects the environment and writes a working policy for popular agents in under 30 s.
+2. **Blast-radius containment**: by default, filesystem access is limited to the project directory plus required toolchains, credential directories are denied, and all egress goes through muzzle.
 3. **Credential isolation**: the agent process never holds real secrets in memory or env. Each real secret is injected only for requests to its bound destination. Standard runtimes (Python, Node, Go, Rust, Git) trust the inspection proxy automatically.
 4. **Exfiltration and destruction guardrails**: covert channels (unauthorized DNS, raw sockets) are blocked. Read and write/destructive actions are distinguished. Interactive break-glass approval never crashes the agent session.
-5. **Deterministic audit**: each session produces a tamper-evident log, and `airlock replay <id>` plus sanitized export work fully offline.
-6. **Enterprise-ready extension points**: airlock can load signed, externally managed policy, and its audit-sink interface lets an external system consume events, with no change to the OSS CLI interface.
+5. **Deterministic audit**: each session produces a tamper-evident log, and `muzzle replay <id>` plus sanitized export work fully offline.
+6. **Enterprise-ready extension points**: muzzle can load signed, externally managed policy, and its audit-sink interface lets an external system consume events, with no change to the OSS CLI interface.
 7. **Toolchain compatibility**: `git`, `cargo`, `npm`, `pip`, `pytest` and `curl` keep working inside allowed boundaries. This includes long-lived child processes (language servers, dev servers, build workers), which inherit the proxy and trust environment automatically and are cleanly terminated as a process group on exit, leaving no orphans holding ports.
 
 ### Non-functional bars
 
 | Bar | Target |
 |---|---|
-| Wrapper start-up overhead | airlock's own pre-spawn setup (from `run` orchestration start, after process load and the password-database lookup, to the agent's spawn) < 1.5 ms at p50, warm. The full end-to-end delta to the agent's `exec` (which also counts loading the binary, the password-database lookup and the second process launch every wrapper pays) is published next to it, not hidden |
+| Wrapper start-up overhead | muzzle's own pre-spawn setup (from `run` orchestration start, after process load and the password-database lookup, to the agent's spawn) < 1.5 ms at p50, warm. The full end-to-end delta to the agent's `exec` (which also counts loading the binary, the password-database lookup and the second process launch every wrapper pays) is published next to it, not hidden |
 | Per-request proxy + substitution latency | < 1 ms |
 | Idle RSS | < 15 MB |
 | Distribution | Single static binary; no Docker, no root service, no Python/Node runtime on host |
@@ -51,9 +51,9 @@ A single self-contained static binary wraps any agent with a one-word prefix (`a
 
 ### Launch and legal requirements
 
-- Apache-2.0 license, a CLA bot configured before the first external PR, `SECURITY.md` from day 1, and a standalone GitHub org (`airlock-sh`) with zero employer contamination.
+- Apache-2.0 license, a CLA bot configured before the first external PR, `SECURITY.md` from day 1, and a standalone GitHub org (`muzzle-sh`) with zero employer contamination.
 - Install via Homebrew, `cargo install`, and a verified `curl | sh` installer for GitHub Release binaries. Signed cross-platform binaries are built by CI on every version tag.
-- README: short, problem first, with the exploit-and-block demo described at the top, a reproducible `make bench` comparison against Docker/VM, a quickstart that leads with `airlock run -- <any-command>` (airlock wraps any agent process, with no SDK or code changes; `init` is optional), and presets for `claude-code`, `codex`, and `cursor-agent`.
+- README: short, problem first, with the exploit-and-block demo described at the top, a reproducible `make bench` comparison against Docker/VM, a quickstart that leads with `muzzle run -- <any-command>` (muzzle wraps any agent process, with no SDK or code changes; `init` is optional), and presets for `claude-code`, `codex`, and `cursor-agent`.
 
 ## Non-Goals
 
@@ -73,16 +73,16 @@ A single self-contained static binary wraps any agent with a one-word prefix (`a
 
 ### Threat model boundary
 
-airlock defends against **prompt-injected or rogue agents acting inside a developer's session**: an agent process (and all its descendants) running with the developer's uid that tries to read secrets, exfiltrate data, escape its filesystem/network boundary, or perform destructive actions.
+muzzle defends against **prompt-injected or rogue agents acting inside a developer's session**: an agent process (and all its descendants) running with the developer's uid that tries to read secrets, exfiltrate data, escape its filesystem/network boundary, or perform destructive actions.
 
-airlock does **not** defend against:
+muzzle does **not** defend against:
 - a root or kernel compromise (including kernel exploits launched from inside the sandbox — kernel hardening is the OS's job);
-- a malicious host user (the developer can always edit policy, approve break-glass prompts, or run the agent without airlock);
-- other processes on the host outside the airlock session.
+- a malicious host user (the developer can always edit policy, approve break-glass prompts, or run the agent without muzzle);
+- other processes on the host outside the muzzle session.
 
 ## System Design
 
-One `airlock` process per session acts as **supervisor**. It loads policy, prepares the sandbox, spawns the agent, and stays outside the sandbox. It runs the egress proxy, the credential broker, the gating/approval logic, the process tracker, and the audit writer. The agent and every descendant run inside an unprivileged, kernel-enforced sandbox that the supervisor configured before `exec`. The sandbox is inherited by all children and cannot be dropped.
+One `muzzle` process per session acts as **supervisor**. It loads policy, prepares the sandbox, spawns the agent, and stays outside the sandbox. It runs the egress proxy, the credential broker, the gating/approval logic, the process tracker, and the audit writer. The agent and every descendant run inside an unprivileged, kernel-enforced sandbox that the supervisor configured before `exec`. The sandbox is inherited by all children and cannot be dropped.
 
 ```mermaid
 flowchart LR
@@ -90,7 +90,7 @@ flowchart LR
         subgraph SB["Sandbox (Landlock + seccomp on Linux / Seatbelt on macOS)"]
             A["agent (claude / codex / MCP script)"] --> C["children: LSPs, dev servers, build workers"]
         end
-        subgraph SUP["airlock supervisor (outside sandbox)"]
+        subgraph SUP["muzzle supervisor (outside sandbox)"]
             PP["PolicyProvider"] --> PE["Policy engine"]
             PE --> PX["Egress proxy + DNS resolver"]
             PE --> GT["Action gating + break-glass prompt"]
@@ -115,7 +115,7 @@ flowchart LR
 | **`sandbox-core`** | Policy model, `PolicyProvider` and `AuditSink` traits with local-file defaults, audit event types, and platform-neutral sandbox spec. |
 | **Linux sandbox** | Landlock FS allowlist, a seccomp-bpf filter, a seccomp user-notification `connect()` supervisor, and a subreaper. |
 | **macOS sandbox** | A Seatbelt profile generated from policy, compiled once per (policy, slot, OS build) and applied from cache in the forked child. kqueue/libproc process tracking. |
-| **Egress proxy** | HTTP CONNECT/forward proxy on loopback. It resolves DNS itself, enforces the domain allowlist, and uses selective TLS interception with a per-user airlock CA. Chains through an inherited corporate proxy. |
+| **Egress proxy** | HTTP CONNECT/forward proxy on loopback. It resolves DNS itself, enforces the domain allowlist, and uses selective TLS interception with a per-user muzzle CA. Chains through an inherited corporate proxy. |
 | **Credential broker** | Strips real secrets from the agent's environment, hands out placeholders, and substitutes real values only on intercepted requests to the bound destination. Refuses requests that authenticate to guarded hosts with any other credential. |
 | **Action gating** | Classifies intercepted requests (and later other actions) as read, write, or destructive. Pauses unapproved actions for break-glass approve-once, allowlist, or deny. Its project guard quarantines git hooks and reverts dangerous git config written by the agent. |
 | **Process tracker** | Keeps a full descendant set and the ports the session opened. Terminates the whole tree on exit. |
@@ -125,21 +125,21 @@ flowchart LR
 
 - The agent is given `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` pointing at the supervisor's loopback proxy, with a **per-session token** in the proxy URL. A process from another or crashed session can't use the proxy. The kernel layer makes the proxy the **only** reachable external destination. Direct loopback connections are allowed only to ports listed in `network.loopback_ports`.
 - **DNS**: the proxy resolves hostnames itself, and only hosts that the policy or the developer has allowed: a refused name is never looked up, so DNS labels can't carry data out. The agent has no reachable resolver, and UDP plus direct DNS are blocked. Resolved addresses are checked: loopback, link-local and cloud-metadata addresses are never reachable, and private addresses only for exact-host allows.
-- **Strict HTTP handling**: every request airlock parses is re-serialized from its own parse, so the upstream never sees a request boundary airlock didn't. This prevents request smuggling past gating and credential substitution.
-- **Selective interception**: allowed domains that need no secret injection or action gating are tunneled opaquely (decided by CONNECT host and port, with the TLS SNI checked against it). Domains with a credential binding or gating rule, plus the code-and-package hosts (GitHub, GitLab, Bitbucket, npm, PyPI upload, crates.io), are TLS-intercepted with a **per-user, persistent airlock CA**. On guarded hosts, only airlock's placeholders may authenticate, so an agent can't push or publish with an attacker's token.
-- **Corporate networks**: an inherited `HTTPS_PROXY` is used as airlock's upstream proxy (honoring the inherited `NO_PROXY`), and inherited CA files are trusted both upstream and in the agent's bundle.
-- **Runtime trust**: a combined bundle (inherited CAs, platform roots, the airlock CA; public certificates only) lives in airlock's cache dir, readable but not writable by the agent. It is exported via `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `CURL_CA_BUNDLE` and similar variables, all inherited by children.
-- **macOS Keychain-only clients**: Go (1.18+) and `rustls-platform-verifier` clients read only the Keychain. Opt-in `airlock trust install` adds the airlock CA to the user's login keychain via `security add-trusted-cert` (one native prompt), and `airlock trust uninstall` removes it. Until then, those clients fail TLS on intercepted (secret-bearing or gated) domains, while opaque pass-through domains work. This is documented.
-- **Git over SSH** is unsupported in v1. `~/.ssh` stays denied. airlock injects `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (git ≥2.31) with `url."https://<host>/".insteadOf` and `pushInsteadOf` rewrites for `git@<host>:` and `ssh://git@<host>/` forms. Git then goes over HTTPS through the proxy, where the bound token (e.g. `GITHUB_TOKEN`) is injected.
+- **Strict HTTP handling**: every request muzzle parses is re-serialized from its own parse, so the upstream never sees a request boundary muzzle didn't. This prevents request smuggling past gating and credential substitution.
+- **Selective interception**: allowed domains that need no secret injection or action gating are tunneled opaquely (decided by CONNECT host and port, with the TLS SNI checked against it). Domains with a credential binding or gating rule, plus the code-and-package hosts (GitHub, GitLab, Bitbucket, npm, PyPI upload, crates.io), are TLS-intercepted with a **per-user, persistent muzzle CA**. On guarded hosts, only muzzle's placeholders may authenticate, so an agent can't push or publish with an attacker's token.
+- **Corporate networks**: an inherited `HTTPS_PROXY` is used as muzzle's upstream proxy (honoring the inherited `NO_PROXY`), and inherited CA files are trusted both upstream and in the agent's bundle.
+- **Runtime trust**: a combined bundle (inherited CAs, platform roots, the muzzle CA; public certificates only) lives in muzzle's cache dir, readable but not writable by the agent. It is exported via `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `CURL_CA_BUNDLE` and similar variables, all inherited by children.
+- **macOS Keychain-only clients**: Go (1.18+) and `rustls-platform-verifier` clients read only the Keychain. Opt-in `muzzle trust install` adds the muzzle CA to the user's login keychain via `security add-trusted-cert` (one native prompt), and `muzzle trust uninstall` removes it. Until then, those clients fail TLS on intercepted (secret-bearing or gated) domains, while opaque pass-through domains work. This is documented.
+- **Git over SSH** is unsupported in v1. `~/.ssh` stays denied. muzzle injects `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (git ≥2.31) with `url."https://<host>/".insteadOf` and `pushInsteadOf` rewrites for `git@<host>:` and `ssh://git@<host>/` forms. Git then goes over HTTPS through the proxy, where the bound token (e.g. `GITHUB_TOKEN`) is injected.
 
 ### Linux containment (kernel ≥ 5.13)
 
 - **Filesystem**: Landlock allowlist covering the project directory, required toolchain paths, and a per-session temp directory. Everything else, including credential directories, is unreachable. Landlock cannot express a deny inside an allowed tree, so policy is allow-list only.
-- **Syscalls**: a seccomp-bpf filter denies raw and packet sockets, UDP sockets, `ptrace`, and namespace creation (`unshare`/`setns`/`clone` with `CLONE_NEW*`). It also denies path-based `truncate(2)`, because Landlock mediates truncation only from ABI v3 (kernel 6.2); `ftruncate` on already-writable descriptors stays allowed. It also denies signals aimed at the supervisor (`kill`/`tgkill` targeting the supervisor's pid or process group, or `-1`), so the agent cannot kill airlock and its audit trail.
+- **Syscalls**: a seccomp-bpf filter denies raw and packet sockets, UDP sockets, `ptrace`, and namespace creation (`unshare`/`setns`/`clone` with `CLONE_NEW*`). It also denies path-based `truncate(2)`, because Landlock mediates truncation only from ABI v3 (kernel 6.2); `ftruncate` on already-writable descriptors stays allowed. It also denies signals aimed at the supervisor (`kill`/`tgkill` targeting the supervisor's pid or process group, or `-1`), so the agent cannot kill muzzle and its audit trail.
 - **Connect supervision**: every `connect()` raises a seccomp user notification. The supervisor duplicates the socket with `pidfd_getfd`, reads the destination address once, decides, and performs the `connect()` itself. This avoids the TOCTOU race of "check, then continue". Allowed destinations are: the proxy, loopback ports listed in policy, and allowlisted Unix sockets. Everything else is denied, including `docker.sock`, `ssh-agent`, and D-Bus. `bind`/`listen` are emulated the same way, and wildcard binds are rewritten to loopback, so dev servers aren't exposed on the LAN.
 - **`/proc`**: only system-wide entries and the agent's own `/proc/<pid>` are granted, so the agent can't read other processes' environments (e.g. tokens exported in the developer's shell).
-- **Processes**: the supervisor sets `PR_SET_CHILD_SUBREAPER`, so orphans re-parent to airlock. The agent gets `PR_SET_PDEATHSIG`. On exit, SIGTERM is sent to the full descendant set, then SIGKILL after a grace period. Every kill goes through a pidfd re-verified as a session descendant, so no host process is ever signalled. cgroup placement is deferred to v0.2.
-- **Older kernels** (no Landlock, or no seccomp user-notify / `pidfd_getfd`) fail closed: airlock refuses to run, with an error naming the requirement (`Linux ≥ 5.13`). The explicit opt-in `--unsafe-no-kernel-sandbox` runs anyway and prints a loud stderr banner. This exists so RHEL 8-class hosts can exercise the proxy and credential broker. With the flag, each unavailable kernel layer is skipped, and the banner names exactly which protections are off.
+- **Processes**: the supervisor sets `PR_SET_CHILD_SUBREAPER`, so orphans re-parent to muzzle. The agent gets `PR_SET_PDEATHSIG`. On exit, SIGTERM is sent to the full descendant set, then SIGKILL after a grace period. Every kill goes through a pidfd re-verified as a session descendant, so no host process is ever signalled. cgroup placement is deferred to v0.2.
+- **Older kernels** (no Landlock, or no seccomp user-notify / `pidfd_getfd`) fail closed: muzzle refuses to run, with an error naming the requirement (`Linux ≥ 5.13`). The explicit opt-in `--unsafe-no-kernel-sandbox` runs anyway and prints a loud stderr banner. This exists so RHEL 8-class hosts can exercise the proxy and credential broker. With the flag, each unavailable kernel layer is skipped, and the banner names exactly which protections are off.
 
 ### macOS containment (Apple Silicon + Intel)
 
@@ -151,21 +151,21 @@ flowchart LR
 ### Decided
 
 - **Language: Rust.** Required by `cargo install` distribution, and it fits the static-binary, sub-ms startup, and memory bars.
-- **Names:** binary `airlock` (`airlock run -- <cmd>`). Crate `airlock`, or `airlock-cli` with `[[bin]] name = "airlock"` if squatted on crates.io.
+- **Names:** binary `muzzle` (`muzzle run -- <cmd>`). Crate `muzzle`, or `muzzle-cli` with `[[bin]] name = "muzzle"` if squatted on crates.io.
 - **Extension traits:** `PolicyProvider` and `AuditSink` live in `sandbox-core`, with local-file defaults (see Approach §5).
 - **Containment = unprivileged kernel features only (Option A).** Landlock + seccomp (with user-notification connect supervision) on Linux; Seatbelt on macOS. No namespaces, VMs, root, or daemons.
   - *Rejected: namespaces-first (bubblewrap-style).* It is the strongest Linux isolation, but unprivileged user namespaces are blocked on Ubuntu ≥23.10 (AppArmor), on hardened RHEL, and in most container CI. That would force a fallback, meaning two security code paths, and namespace setup cost risks the 1.5 ms budget. It may return in v0.2 as an optional Linux hardening tier.
   - *Rejected: microVM (Virtualization.framework / KVM).* Its startup is 100× over budget, it needs a guest image (no single binary), host toolchains are unavailable, and it needs entitlements and `/dev/kvm`. It is kept only as a `make bench` comparison baseline.
 - **Explicit proxy plus kernel-enforced "proxy is the only exit"**, rather than transparent packet redirection. Transparent redirection needs root (pf, iptables) or a NetworkExtension (admin approval and Apple entitlements).
 - **Selective TLS interception.** Only secret-bearing or gated domains are intercepted. This keeps toolchain TLS breakage and per-request latency confined to the domains that need inspection.
-- **macOS trust**: opt-in `airlock trust install` / `uninstall` for Keychain-only clients. Without it, those clients fail only on intercepted domains, and this is documented.
+- **macOS trust**: opt-in `muzzle trust install` / `uninstall` for Keychain-only clients. Without it, those clients fail only on intercepted domains, and this is documented.
 - **Git over SSH out of scope for v1.** SSH remotes are rewritten to HTTPS via `GIT_CONFIG_*`, and the token is injected at the proxy. No SSH-agent mediation.
 - **Old Linux kernels fail closed**, with a loud `--unsafe-no-kernel-sandbox` escape hatch.
 - **macOS process cleanup is best-effort**, using kqueue + libproc plus a port sweep. Endpoint Security is not used.
-- **Project policy is untrusted input.** `airlock.toml` is reviewed before use (a direnv-style trust store holding one current hash and snapshot per project). Even after review it cannot declare credentials or Unix sockets, cannot grant writes outside the project and temp dirs, and cannot replace rules from other layers. Built-in protected (no access) and persistence (no write: shell rc, autostart, PATH dirs, `~/.gitconfig`) paths cannot be lifted by any layer. See `docs/llds/policy-model.md`.
+- **Project policy is untrusted input.** `muzzle.toml` is reviewed before use (a direnv-style trust store holding one current hash and snapshot per project). Even after review it cannot declare credentials or Unix sockets, cannot grant writes outside the project and temp dirs, and cannot replace rules from other layers. Built-in protected (no access) and persistence (no write: shell rc, autostart, PATH dirs, `~/.gitconfig`) paths cannot be lifted by any layer. See `docs/llds/policy-model.md`.
 - **Audit tamper-evidence:** a SHA-256 hash chain (RFC 8785 canonical JSON) with a seal record and a per-session nonce. The seal hash is anchored outside the log (stderr and a session index). Signing is left to `AuditSink` implementations. Audit failure puts the session in a degraded state that denies new actions. See `docs/llds/audit-replay.md`.
-- **Policy file: `airlock.toml` at the project root**, with user-level defaults in `~/.config/airlock/config.toml`. Visible root config is the modern tooling norm (`Cargo.toml`, `fly.toml`) and shows up in teammates' diffs.
-- **Break-glass via a supervisor-owned pty relay.** The agent runs on a pty airlock opens (`openpty`), so airlock can pause the agent's output and overlay the approval prompt in the same terminal without garbling TUI agents. Cost is about 1 µs per output chunk. *Rejected: a second-terminal `airlock approve` plus OS notification,* which splits the UX across windows. **Non-interactive fallback:** with `--non-interactive`, or when stdin is not a terminal (CI), any break-glass trigger is denied immediately (fail closed).
+- **Policy file: `muzzle.toml` at the project root**, with user-level defaults in `~/.config/muzzle/config.toml`. Visible root config is the modern tooling norm (`Cargo.toml`, `fly.toml`) and shows up in teammates' diffs.
+- **Break-glass via a supervisor-owned pty relay.** The agent runs on a pty muzzle opens (`openpty`), so muzzle can pause the agent's output and overlay the approval prompt in the same terminal without garbling TUI agents. Cost is about 1 µs per output chunk. *Rejected: a second-terminal `muzzle approve` plus OS notification,* which splits the UX across windows. **Non-interactive fallback:** with `--non-interactive`, or when stdin is not a terminal (CI), any break-glass trigger is denied immediately (fail closed).
 
 ### Open (to resolve in Phase 2 LLDs)
 

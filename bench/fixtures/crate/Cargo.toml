@@ -1,5 +1,5 @@
 # The `make bench` cargo workload (REL-BENCH-002): a fixed crate with no dependencies, so it
-# builds offline. Not part of the airlock workspace.
+# builds offline. Not part of the muzzle workspace.
 [package]
 name = "bench-workload"
 version = "0.1.0"

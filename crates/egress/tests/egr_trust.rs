@@ -1,4 +1,4 @@
-//! EGR: the airlock CA, leaf certificates, trust files and `airlock trust` commands.
+//! EGR: the muzzle CA, leaf certificates, trust files and `muzzle trust` commands.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -37,7 +37,7 @@ fn ca_001_generated() {
     let (_, x) = X509Certificate::from_der(&der).unwrap();
     assert_eq!(
         x.subject().to_string(),
-        "CN=airlock local interception CA (dev@box.local)"
+        "CN=muzzle local interception CA (dev@box.local)"
     );
     let bc = x.basic_constraints().unwrap().unwrap().value;
     assert!(bc.ca);
@@ -205,7 +205,7 @@ fn env(pairs: &[(&str, &Path)]) -> EnvSnapshot {
 fn trust_001_005_files() {
     let (inh, inh_der) = cert_pem("inherited");
     let (plat, plat_der) = cert_pem("platform");
-    let (_, ca_der) = cert_pem("airlock");
+    let (_, ca_der) = cert_pem("muzzle");
     let (b, e, c) = trust::render(
         &[inh_der.clone(), plat_der.clone()],
         &[plat_der.clone(), inh_der.clone()],
@@ -466,7 +466,7 @@ impl Keychain for Kc {
 fn cmd_001_004_install_uninstall() {
     let d = tempfile::tempdir().unwrap();
     let c = ca(d.path());
-    let pem = d.path().join("airlock-ca.pem");
+    let pem = d.path().join("muzzle-ca.pem");
     fs::write(&pem, c.cert_pem()).unwrap();
     let kc = Kc {
         gui: true,

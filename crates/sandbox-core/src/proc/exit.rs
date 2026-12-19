@@ -16,11 +16,11 @@ pub enum AgentOutcome {
     },
 }
 
-/// What airlock does on exit.
+/// What muzzle does on exit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExitPlan {
     pub code: i32,
-    /// Signal to re-raise against airlock before falling back to `code`.
+    /// Signal to re-raise against muzzle before falling back to `code`.
     pub raise: Option<i32>,
     /// Message for stderr.
     pub message: Option<String>,
@@ -74,7 +74,7 @@ pub fn plan_exit(outcome: &AgentOutcome) -> ExitPlan {
 // @spec PROC-EXIT-002
 pub fn exit_with(plan: &ExitPlan) -> ! {
     if let Some(m) = &plan.message {
-        eprintln!("airlock: {m}");
+        eprintln!("muzzle: {m}");
     }
     if let Some(s) = plan.raise {
         unsafe {

@@ -119,7 +119,7 @@ fn read_ports(path: &Path) -> BTreeMap<u32, u16> {
 fn write_ports(path: &Path, ports: &BTreeMap<u32, u16>) -> io::Result<()> {
     let tmp = path.with_extension("toml.tmp");
     let mut f = File::create(&tmp)?;
-    writeln!(f, "# airlock session slots: slot = proxy port")?;
+    writeln!(f, "# muzzle session slots: slot = proxy port")?;
     for (k, p) in ports {
         writeln!(f, "\"{k}\" = {p}")?;
     }

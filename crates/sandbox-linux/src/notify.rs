@@ -39,6 +39,36 @@ pub type AuditFn = Arc<dyn Fn(Event) + Send + Sync>;
 /// Called with the local port of each socket connected to the proxy (LNX-NET-001).
 pub type ProxyPortFn = Arc<dyn Fn(u16) + Send + Sync>;
 
+/// Sockets that sandboxed processes bound, by inode (LNX-BIND-001), shared with the proxy's
+/// loopback check (EGR-REQ-010).
+#[derive(Default)]
+pub struct BoundSockets(Mutex<std::collections::HashSet<u64>>);
+
+impl BoundSockets {
+    pub fn record(&self, inode: u64) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(inode);
+    }
+    /// Whether a socket a sandboxed process bound is listening on loopback `port` now
+    /// (LNX-NET-009).
+    // @spec LNX-NET-009
+    pub fn listening(&self, port: u16) -> bool {
+        let mut inodes = vec![];
+        for f in ["/proc/net/tcp", "/proc/net/tcp6"] {
+            if let Ok(t) = std::fs::read_to_string(f) {
+                inodes.extend(crate::addr::listen_inodes(&t, port));
+            }
+        }
+        if inodes.is_empty() {
+            return false;
+        }
+        let set = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        inodes.iter().any(|i| set.contains(i))
+    }
+}
+
 #[derive(Clone)]
 pub struct NotifyConfig {
     pub proxy_port: u16,
@@ -52,6 +82,7 @@ pub struct NotifyConfig {
     pub pidfd_thread: bool,
     pub audit: Option<AuditFn>,
     pub on_proxy_connect: Option<ProxyPortFn>,
+    pub bound: Arc<BoundSockets>,
 }
 
 // --- kernel interface -----------------------------------------------------------------------
@@ -373,6 +404,10 @@ impl Shared {
         self.cfg.write_grants.iter().find(|g| p.starts_with(g))
     }
     fn record_bound(&self, fd: RawFd) {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstat(fd, &mut st) } == 0 {
+            self.cfg.bound.record(st.st_ino as u64);
+        }
         if let Some(sa) = sock_name(fd, false) {
             let mut b = self.bound.lock().unwrap();
             if !b.contains(&sa.port()) {
@@ -441,7 +476,7 @@ impl Supervisor {
             let (l, sh) = (listener.clone(), shared.clone());
             threads.push(
                 std::thread::Builder::new()
-                    .name(format!("airlock-notify-{i}"))
+                    .name(format!("muzzle-notify-{i}"))
                     .spawn(move || serve(&l, &sh))?,
             );
         }
@@ -758,6 +793,7 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
                 return deny("non_loopback_destination");
             }
             let p = target.port();
+            let mut recheck = false;
             let (rule, publish) = if p == sh.cfg.proxy_port {
                 ("proxy".to_string(), true)
             } else if sh.cfg.loopback_ports.contains(&p) {
@@ -768,6 +804,9 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
                     ),
                     false,
                 )
+            } else if sh.cfg.bound.listening(p) {
+                recheck = true;
+                (format!("session listener {p}"), false)
             } else {
                 return deny("loopback_port_not_listed");
             };
@@ -789,7 +828,21 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
                 peer: Some(target),
                 _keep: None,
             };
-            reply(lfd, n.id, perform_connect(&c, sh), 0);
+            let r = perform_connect(&c, sh);
+            // A host process may have taken the port during the connect (LNX-NET-009).
+            if recheck && (r == 0 || r == libc::EINPROGRESS) && !sh.cfg.bound.listening(p) {
+                unsafe { libc::shutdown(c.sock.as_raw_fd(), libc::SHUT_RDWR) };
+                sh.audit(
+                    call.tgid,
+                    target.to_string(),
+                    "deny: listener_changed",
+                    None,
+                    Some("listener_changed"),
+                );
+                reply(lfd, n.id, libc::ECONNREFUSED, 0);
+                return;
+            }
+            reply(lfd, n.id, r, 0);
         }
         libc::AF_UNIX => {
             let path = &addr[2..];

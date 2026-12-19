@@ -541,3 +541,130 @@ mod odb {
         }
     }
 }
+
+/// Hosts whose owner and repository names are case-insensitive (GATE-PUSH-010).
+const CASELESS_HOSTS: [&str; 3] = ["github.com", "gitlab.com", "bitbucket.org"];
+
+/// A repository reduced to host (with a non-default port) and path (GATE-PUSH-010).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RepoId {
+    pub host: String,
+    pub path: String,
+}
+
+impl std::fmt::Display for RepoId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.host, self.path)
+    }
+}
+
+/// `path` is already percent-decoded.
+fn repo(host: &str, port: Option<&str>, path: &str) -> Option<RepoId> {
+    let host = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() || host.contains(['/', '@', ' ', ':']) {
+        return None;
+    }
+    let host = match port {
+        Some(p) if !p.is_empty() && p != "443" => format!("{host}:{p}"),
+        _ => host,
+    };
+    let p = path.trim_start_matches('/');
+    let p = p.strip_suffix('/').unwrap_or(p);
+    let p = p.strip_suffix(".git").unwrap_or(p);
+    if p.is_empty() {
+        return None;
+    }
+    let path = if CASELESS_HOSTS.contains(&host.as_str()) {
+        p.to_ascii_lowercase()
+    } else {
+        p.to_string()
+    };
+    Some(RepoId { host, path })
+}
+
+/// A remote URL in any of git's network forms; `None` for local paths (GATE-PUSH-010).
+// @spec GATE-PUSH-010
+pub fn repo_from_url(url: &str) -> Option<RepoId> {
+    let url = url.trim();
+    let decode = |p: &str| String::from_utf8_lossy(&super::percent_decode(p)).into_owned();
+    if let Some((scheme, rest)) = url.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(
+            scheme.as_str(),
+            "https" | "http" | "ssh" | "git+ssh" | "ssh+git" | "git"
+        ) {
+            return None;
+        }
+        let (auth, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+        let hostport = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
+        let (host, port) = match hostport.rsplit_once(':') {
+            Some((h, p)) if p.bytes().all(|c| c.is_ascii_digit()) => (h, Some(p)),
+            _ => (hostport, None),
+        };
+        // muzzle rewrites SSH remotes to HTTPS on the same host, so an SSH port never reaches
+        // the proxy.
+        let port = if scheme.starts_with("http") {
+            port
+        } else {
+            None
+        };
+        return repo(host, port, &decode(path));
+    }
+    // scp-like `[user@]host:path`.
+    if url.starts_with(['/', '.', '~']) {
+        return None;
+    }
+    let (left, path) = url.split_once(':')?;
+    if left.contains('/') {
+        return None;
+    }
+    let host = left.rsplit_once('@').map_or(left, |(_, h)| h);
+    repo(host, None, &decode(path))
+}
+
+/// The repository a `POST .../git-receive-pack` targets; `None` for any other path.
+// @spec GATE-PUSH-010
+pub fn repo_from_request(host: &str, port: u16, raw_path: &str) -> Option<RepoId> {
+    let (path, _) = super::normalize_path(raw_path.split('?').next().unwrap_or(""));
+    let repo_path = path.strip_suffix("/git-receive-pack")?;
+    let port = (port != 443).then(|| port.to_string());
+    repo(host, port.as_deref(), repo_path)
+}
+
+/// Whether a push to `target` goes outside the project's remotes and `[gating] push_repos`
+/// (GATE-PUSH-011).
+// @spec GATE-PUSH-011
+pub fn is_foreign(target: &RepoId, remotes: &[RepoId], push_repos: &[String]) -> bool {
+    if remotes.contains(target) {
+        return false;
+    }
+    !push_repos.iter().any(|g| {
+        let Some((host, path)) = g.split_once('/') else {
+            return false;
+        };
+        if host.to_ascii_lowercase() != target.host {
+            return false;
+        }
+        let path = if CASELESS_HOSTS.contains(&target.host.as_str()) {
+            path.to_ascii_lowercase()
+        } else {
+            path.to_string()
+        };
+        super::glob_match(&path, &target.path)
+    })
+}
+
+/// The repository a GitHub REST path (`/repos/{owner}/{repo}[/…]`) names (GATE-GQL-007).
+// @spec GATE-GQL-007
+pub fn repo_from_api_path(raw_path: &str) -> Option<RepoId> {
+    let (path, _) = super::normalize_path(raw_path.split('?').next().unwrap_or(""));
+    let mut it = path.trim_start_matches('/').split('/');
+    if it.next()? != "repos" {
+        return None;
+    }
+    let (owner, name) = (it.next()?, it.next()?);
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    repo("github.com", None, &format!("{owner}/{name}"))
+}

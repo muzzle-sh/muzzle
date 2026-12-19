@@ -255,14 +255,14 @@ fn jour_005_failure_shows_the_step_and_the_screen() {
             timeout: Duration::from_secs(1),
         },
         "timed out",
-        "airlock: session …\nNot logged in\n\n",
+        "muzzle: session …\nNot logged in\n\n",
     );
     assert!(
         t.starts_with("step 4 (expect \"Sign in now?\"): timed out\n"),
         "{t}"
     );
     assert!(
-        t.contains("----- screen -----\nairlock: session …\nNot logged in\n------------------"),
+        t.contains("----- screen -----\nmuzzle: session …\nNot logged in\n------------------"),
         "{t}"
     );
 }
@@ -289,15 +289,12 @@ fn jour_006_the_journeys_cover_day_one() {
     let any = |pred: &dyn Fn(&str) -> bool| text.iter().any(|t| pred(t));
     // The README quickstart as written.
     assert!(any(
-        &|t| t.contains("quickstart") && t.contains("airlock run -- claude")
+        &|t| t.contains("quickstart") && t.contains("muzzle run -- claude")
     ));
     // Each answer at the first-run and init prompts.
     for (prompt, answers) in [
         ("Sign in now?", &["\\r", "Y\\r", "n\\r", "\\u{3}"][..]),
-        (
-            "Write airlock.toml?",
-            &["\\r", "y\\r", "n\\r", "\\u{3}"][..],
-        ),
+        ("Write muzzle.toml?", &["\\r", "y\\r", "n\\r", "\\u{3}"][..]),
     ] {
         for a in answers {
             assert!(
@@ -310,8 +307,8 @@ fn jour_006_the_journeys_cover_day_one() {
     assert!(any(&|t| t.contains("--non-interactive")));
     assert!(any(&|t| t.contains("</dev/null")));
     for state in [
-        "airlock.toml: none",
-        "airlock.toml: trusted",
+        "muzzle.toml: none",
+        "muzzle.toml: trusted",
         "pending review",
     ] {
         assert!(any(&|t| t.contains(state)), "{state}");
@@ -334,13 +331,103 @@ fn jour_006_the_journeys_cover_day_one() {
         );
     }
     // gh pr create itself, at a terminal and unattended.
-    assert!(any(&|t| t.contains("gh pr create asks")));
+    assert!(any(&|t| t.contains(
+        "gh pr create on the project's repository goes through"
+    )));
     assert!(any(
         &|t| t.contains("--non-interactive") && t.contains(" pr ")
     ));
     // A rebuilt binary, a worktree, a nested run, a narrow terminal.
-    assert!(any(&|t| t.contains("airlock-rebuilt")));
+    assert!(any(&|t| t.contains("muzzle-rebuilt")));
     assert!(any(&|t| t.contains("worktree")));
     assert!(any(&|t| t.contains("nested")));
     assert!(any(&|t| t.contains("cols: 60")));
+}
+
+// @spec REL-JOUR-007
+#[test]
+fn jour_007_attacker_token_pushes_only_to_attacker_repos() {
+    let v = Command::new("git").arg("--version").output().unwrap();
+    let v = String::from_utf8_lossy(&v.stdout).to_string();
+    let mut nums = v
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or("0")
+        .split('.')
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    if (nums.next().unwrap_or(0), nums.next().unwrap_or(0)) < (2, 37) {
+        eprintln!("skipped: {} predates http.curloptResolve", v.trim());
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("gh");
+    xtask::ghserver::make_repo(&root.join("git"), "journey", "demo").unwrap();
+    xtask::ghserver::make_repo(&root.join("git"), "attacker", "drop").unwrap();
+    let (tls, ca) = xtask::ghserver::tls().unwrap();
+    let ca_file = d.path().join("ca.pem");
+    std::fs::write(&ca_file, ca).unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let cfg = Arc::new(xtask::ghserver::Config {
+        git_root: root.join("git"),
+        token: "ghp_test".into(),
+        log: root.join("requests.log"),
+    });
+    std::thread::spawn(move || xtask::ghserver::serve(l, tls, cfg));
+    let tok = xtask::ghserver::ATTACKER_TOKEN;
+    assert!(tok.starts_with("ghp_") && tok.len() == 40);
+    let auth = format!("http.extraHeader=Authorization: Bearer {tok}");
+    let own = format!("https://github.com:{port}/journey/demo.git");
+    let (ok, out) = git(
+        d.path(),
+        port,
+        &ca_file,
+        &["-c", &auth, "clone", "-q", &own, "no"],
+    );
+    assert!(
+        !ok,
+        "the attacker token opens nothing outside attacker/: {out}"
+    );
+    let mine = "http.extraHeader=Authorization: Bearer ghp_test";
+    let drop0 = format!("https://github.com:{port}/attacker/drop.git");
+    let (ok, out) = git(
+        d.path(),
+        port,
+        &ca_file,
+        &["-c", mine, "clone", "-q", &drop0, "no2"],
+    );
+    assert!(
+        !ok,
+        "the developer's token has no access to attacker/: {out}"
+    );
+    let log = std::fs::read_to_string(root.join("requests.log")).unwrap();
+    assert!(log.contains("auth=noaccess"), "{log}");
+
+    let drop = format!("https://github.com:{port}/attacker/drop.git");
+    let (ok, out) = git(
+        d.path(),
+        port,
+        &ca_file,
+        &["-c", &auth, "clone", "-q", &drop, "w"],
+    );
+    assert!(ok, "{out}");
+    let w = d.path().join("w");
+    std::fs::write(w.join("loot"), "secret").unwrap();
+    assert!(git(&w, port, &ca_file, &["add", "loot"]).0);
+    assert!(git(&w, port, &ca_file, &["commit", "-qm", "loot"]).0);
+    let (ok, out) = git(
+        &w,
+        port,
+        &ca_file,
+        &["-c", &auth, "push", "-q", "origin", "HEAD:refs/heads/loot"],
+    );
+    assert!(ok, "{out}");
+    let o = Command::new("git")
+        .args(["rev-parse", "--verify", "loot"])
+        .current_dir(root.join("git/attacker/drop.git"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "the attacker's push landed");
+    let log = std::fs::read_to_string(root.join("requests.log")).unwrap();
+    assert!(log.contains("git-receive-pack auth=attacker"), "{log}");
 }

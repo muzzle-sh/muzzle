@@ -318,7 +318,9 @@ fn net_001_decision_rows() {
         deny_reason(&x.net("a.example.com").join().unwrap()),
         "not_allowlisted"
     );
-    no_prompt(&x);
+    // A notice may be drawn (GATE-NET-003), never a prompt.
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!x.text().contains("allow once"), "{}", x.text());
     // Row 4.
     let x = t_with(
         vec![],
@@ -433,7 +435,7 @@ fn ch_002_004_always_allow_needs_enter_and_persists() {
     // Refused: approve once, and a second overlay with the reason and diff.
     let x = t();
     *x.hooks.refuse.lock().unwrap() = Some(PersistRefusal {
-        reason: "airlock.toml changed since it was trusted".into(),
+        reason: "muzzle.toml changed since it was trusted".into(),
         diff: "+allow = [\"evil\"]".into(),
     });
     let h = x.net("p.example.com");
@@ -1011,4 +1013,131 @@ fn q_011_noninteractive_bodies() {
         panic!()
     };
     assert!(body.contains("del"), "names the rule: {body}");
+}
+
+fn pkt(s: &str) -> Vec<u8> {
+    format!("{:04x}{s}", s.len() + 4).into_bytes()
+}
+
+fn push_req(path: &str, refname: &str) -> Request {
+    let mut r = Request::new("POST", "github.com", 443, path);
+    let mut body = pkt(&format!(
+        "{} {} {refname}\0report-status\n",
+        "1".repeat(40),
+        "2".repeat(40)
+    ));
+    body.extend_from_slice(b"0000");
+    r.body_prefix = Some(sandbox_core::http::BodyPrefix {
+        bytes: body,
+        complete: true,
+        undecodable: false,
+    });
+    r
+}
+
+// @spec GATE-PUSH-012
+#[test]
+fn push_012_session_approval_covers_the_repository() {
+    let foreign = GateRule {
+        id: "git-push-foreign-repo".into(),
+        matches: vec![Match {
+            hosts: vec![host("github.com")],
+            methods: vec![],
+            path: None,
+            graphql: None,
+            git_push: Some(sandbox_core::gate::PushKind::ForeignRepo),
+        }],
+        class: Class::Write,
+        action: Action::Prompt,
+        reason: "Pushing to a repository that isn't one of this project's remotes".into(),
+        layer: LayerKind::Builtin,
+    };
+    let x = t_with(vec![foreign], cfg());
+    let facts = Facts {
+        graphql: None,
+        push: vec![sandbox_core::gate::PushKind::ForeignRepo],
+        ..Facts::default()
+    };
+    let run = |r: Request| {
+        let g = x.gate.clone();
+        let f = facts.clone();
+        std::thread::spawn(move || g.evaluate(&r, &f, &Cancel::default()))
+    };
+    let h = run(push_req("/me/side.git/git-receive-pack", "refs/heads/a"));
+    x.shown(1);
+    x.press(b"s");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Session)));
+    // Another branch, and the URL without `.git` and in another case: same repository.
+    assert_eq!(
+        run(push_req("/Me/side/git-receive-pack", "refs/heads/b"))
+            .join()
+            .unwrap(),
+        Verdict::Allow(None)
+    );
+    // A different repository asks again.
+    let h = run(push_req("/me/other.git/git-receive-pack", "refs/heads/a"));
+    x.shown(2);
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+}
+
+// @spec GATE-NET-003
+#[test]
+fn net_003_unknown_host_denied_at_once_with_a_notice() {
+    let x = t_with(
+        vec![],
+        GateConfig {
+            unknown_deny: true,
+            toast: Duration::from_millis(300),
+            ..cfg()
+        },
+    );
+    let t0 = Instant::now();
+    let v = x.net("httpbin.org").join().unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_millis(250),
+        "no wait for the developer"
+    );
+    let Verdict::Deny { reason, body } = &v else {
+        panic!("{v:?}")
+    };
+    assert_eq!(reason, "not_allowlisted");
+    for want in [
+        "httpbin.org",
+        "network.allow",
+        "network.unknown = \"prompt\"",
+    ] {
+        assert!(body.contains(want), "{want}: {body}");
+    }
+    // One notice for the host, drawn and taken down without input.
+    x.shown(1);
+    let t1 = Instant::now();
+    while !x.events().contains(&Ev::Close) {
+        assert!(t1.elapsed() < Duration::from_secs(3), "{:?}", x.events());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(x.text().contains("denied httpbin.org"), "{}", x.text());
+    // The same host again: denied, no second notice. Another host: its own notice.
+    deny_reason(&x.net("httpbin.org").join().unwrap());
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(x.opens(), 1);
+    deny_reason(&x.net("example.org").join().unwrap());
+    x.shown(2);
+
+    // Unattended: no notice at all.
+    let y = t_with(
+        vec![],
+        GateConfig {
+            unknown_deny: true,
+            interactive: false,
+            toast: Duration::from_millis(300),
+            ..cfg()
+        },
+    );
+    assert_eq!(
+        deny_reason(&y.net("httpbin.org").join().unwrap()),
+        "not_allowlisted"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(y.opens(), 0);
 }

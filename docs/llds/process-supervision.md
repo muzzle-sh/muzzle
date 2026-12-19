@@ -20,8 +20,8 @@ Guiding principles:
 2. **Children inherit automatically:** environment, sandbox and terminal, through normal OS inheritance.
 3. **Never harm the host.** No signal is ever sent to a process that hasn't been positively identified as part of the session at the moment of sending.
 4. **The terminal is always restored.**
-5. **Transparent exit status.** `airlock run -- cmd` behaves like `cmd` in scripts.
-6. **Startup budget:** PROC's share (pty, fork, handshake round-trip to `exec`) is **≤ 150 µs on Linux** and **≤ 400 µs on macOS**. A bare `fork`+`exec` on macOS costs about 290 µs, so the macOS budget leaves about 110 µs for airlock's own work; it is measured end to end rather than net of the kernel. With the other macOS shares (CLI 50, POL 200, MAC 500, EGR 250 µs), macOS start-up stays within the 1.5 ms bar.
+5. **Transparent exit status.** `muzzle run -- cmd` behaves like `cmd` in scripts.
+6. **Startup budget:** PROC's share (pty, fork, handshake round-trip to `exec`) is **≤ 150 µs on Linux** and **≤ 400 µs on macOS**. A bare `fork`+`exec` on macOS costs about 290 µs, so the macOS budget leaves about 110 µs for muzzle's own work; it is measured end to end rather than net of the kernel. With the other macOS shares (CLI 50, POL 200, MAC 500, EGR 250 µs), macOS start-up stays within the 1.5 ms bar.
 
 ## Spawn Sequence
 
@@ -47,7 +47,7 @@ supervisor main(), before any thread exists:
        g. Linux: receive the listener fd, start the notification supervisor; send "go"
        h. handshake EOF → exec succeeded; errno → exec failed (see Exit Status)
   7. after building the agent's env: overwrite the supervisor's own initial environment strings in place
-     (closes the macOS KERN_PROCARGS2 view of airlock itself; D2c)
+     (closes the macOS KERN_PROCARGS2 view of muzzle itself; D2c)
   8. run loop
 ```
 
@@ -58,15 +58,15 @@ supervisor main(), before any thread exists:
   - EGR: proxy URLs carrying the per-session token, CA variables, `GIT_CONFIG_*`;
   - CRED: placeholders;
   - LNX/MAC: `TMPDIR`;
-  - CLI: `AIRLOCK_SESSION=<session id>` (nested-session refusal).
+  - CLI: `MUZZLE_SESSION=<session id>` (nested-session refusal).
 
   PROC assembles it but owns none of the variables. A child that clears its environment loses proxy access, and its direct connections are denied. That is fail-closed, not a bypass.
 
 ## Interactivity
 
-**Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** airlock is in the terminal's foreground process group at start **and** `--non-interactive` is not set (D8; the CLI owns the term). Only interactive sessions get a pty, and only they can show GATE overlays.
+**Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** muzzle is in the terminal's foreground process group at start **and** `--non-interactive` is not set (D8; the CLI owns the term). Only interactive sessions get a pty, and only they can show GATE overlays.
 
-If airlock starts in a background process group (`tcgetpgrp(0) ≠ getpgrp()`), it runs without the pty relay, as though non-interactive. That avoids `SIGTTOU` from `tcsetattr`.
+If muzzle starts in a background process group (`tcgetpgrp(0) ≠ getpgrp()`), it runs without the pty relay, as though non-interactive. That avoids `SIGTTOU` from `tcsetattr`.
 
 ## Pty Relay (interactive only)
 
@@ -80,33 +80,33 @@ If airlock starts in a background process group (`tcgetpgrp(0) ≠ getpgrp()`), 
   - `overlay()` hands the terminal to GATE. Developer input goes to GATE.
   - `modes()` returns the tracked modes, so GATE can disable them while drawing and restore them afterward.
   - `resume()` flushes the buffer.
-- **End of output.** Reading the master returns `EIO` on Linux, or `0`/`EIO` on macOS, once every slave fd is closed. That is a hang-up, not an error. After the agent is reaped, airlock drains the master until `EIO`/`0` or **200 ms**, whichever comes first, then stops relaying.
-- **Terminal closed.** `SIGHUP` to airlock, or end-of-file on the developer's stdin, triggers shutdown. Master end-of-file does not.
+- **End of output.** Reading the master returns `EIO` on Linux, or `0`/`EIO` on macOS, once every slave fd is closed. That is a hang-up, not an error. After the agent is reaped, muzzle drains the master until `EIO`/`0` or **200 ms**, whichever comes first, then stops relaying.
+- **Terminal closed.** `SIGHUP` to muzzle, or end-of-file on the developer's stdin, triggers shutdown. Master end-of-file does not.
 - **Job control.**
-  - Ctrl-Z in raw mode is a byte delivered to the agent's foreground group. airlock isn't stopped by it.
-  - If airlock *itself* receives `SIGTSTP` (from `kill`), it restores the terminal, forwards `SIGTSTP` to the agent's process group, and stops itself (`raise(SIGSTOP)`).
+  - Ctrl-Z in raw mode is a byte delivered to the agent's foreground group. muzzle isn't stopped by it.
+  - If muzzle *itself* receives `SIGTSTP` (from `kill`), it restores the terminal, forwards `SIGTSTP` to the agent's process group, and stops itself (`raise(SIGSTOP)`).
   - On `SIGCONT` it re-enters raw mode, reapplies the window size, and forwards `SIGCONT`.
 - **Restore.** The developer's termios is saved on entry. It is restored on every exit path: normal exit, error, a panic (through an unwind guard), and the handlers for `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`. `SIGKILL` can't be handled, and the README documents `reset` for that case.
 
 ## Signals
 
-| Signal to airlock | Interactive | Non-interactive |
+| Signal to muzzle | Interactive | Non-interactive |
 |---|---|---|
 | `SIGINT` | Not received (raw mode) | Forwarded to the agent's process group |
 | `SIGTERM`, `SIGHUP`, `SIGQUIT` | Forwarded to the agent's process group; shutdown begins | Same |
-| `SIGTSTP`, `SIGCONT` | See Job control | Forwarded; airlock stops and continues alongside |
+| `SIGTSTP`, `SIGCONT` | See Job control | Forwarded; muzzle stops and continues alongside |
 | `SIGWINCH` | Propagated to the pty | n/a |
 | `SIGPIPE` | Ignored in the supervisor, reset to default in the child | Same |
 
-The agent can't signal airlock (LNX signal isolation; MAC `same-sandbox`).
+The agent can't signal muzzle (LNX signal isolation; MAC `same-sandbox`).
 
 ## Descendant Tracking
 
 ### Linux
 
 - **Subreaper.** With `PR_SET_CHILD_SUBREAPER`, every orphaned descendant is re-parented to the supervisor and can't reach init while the supervisor lives.
-- **Enumeration.** airlock walks `/proc/<pid>/task/<tid>/children` recursively. If that interface is unavailable (`CONFIG_PROC_CHILDREN` off), it falls back to scanning the parent field of every `/proc/*/stat`. The session's descendant set is used by shutdown and by LNX signal isolation.
-- **Reaping.** On `SIGCHLD`, airlock calls `waitid(P_ALL, WNOHANG)` repeatedly, so zombies don't build up. The agent's status is recorded when its pid is reaped.
+- **Enumeration.** muzzle walks `/proc/<pid>/task/<tid>/children` recursively. If that interface is unavailable (`CONFIG_PROC_CHILDREN` off), it falls back to scanning the parent field of every `/proc/*/stat`. The session's descendant set is used by shutdown and by LNX signal isolation.
+- **Reaping.** On `SIGCHLD`, muzzle calls `waitid(P_ALL, WNOHANG)` repeatedly, so zombies don't build up. The agent's status is recorded when its pid is reaped.
 - **Supervisor death** (D9):
   - The agent itself gets `PDEATHSIG`, but it can clear that with `prctl`. Grandchildren are re-parented to init.
   - Survivors can't open new connections, because trapped syscalls return `ENOSYS`, and they can't use a proxy, because tokens are per session.
@@ -116,7 +116,7 @@ The agent can't signal airlock (LNX signal isolation; MAC `same-sandbox`).
 ### macOS
 
 - **Event tracking.** A kqueue `EVFILT_PROC` registration with `NOTE_FORK | NOTE_EXEC | NOTE_EXIT` is made on each known pid.
-  - On `NOTE_FORK`, airlock calls `proc_listchildpids`, registers each new child, and immediately enumerates *its* children recursively.
+  - On `NOTE_FORK`, muzzle calls `proc_listchildpids`, registers each new child, and immediately enumerates *its* children recursively.
   - Registration failing with `ESRCH` is treated as an exit.
   - `NOTE_FORK` bursts are coalesced into one enumeration per loop iteration, so a fork storm (`cargo build`, `rustc`) doesn't cost one scan per fork.
 - **Listener ledger.** `proc_pidinfo(PROC_PIDLISTFDS)` + `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)` (`SOCKINFO_TCP`, `TSI_S_LISTEN`, `insi_lport` in network byte order) are sampled on `NOTE_FORK`/`NOTE_EXEC` and on a 1 s timer. Each sample records the port, the pid and the process start time.
@@ -127,16 +127,16 @@ The agent can't signal airlock (LNX signal isolation; MAC `same-sandbox`).
 
 Triggers:
 - the agent exits;
-- airlock receives `SIGTERM`, `SIGHUP` or `SIGQUIT`;
+- muzzle receives `SIGTERM`, `SIGHUP` or `SIGQUIT`;
 - the developer's terminal is closed (`SIGHUP` or end-of-file on stdin).
 
 Sequence:
 
 1. **Stop new work.** The proxy refuses new connections, the connect supervisor denies new connects, and the pty relay stops forwarding output to the developer's terminal (it drains to `/dev/null`).
-2. **Graceful phase.** `SIGTERM` goes to the agent's process group and to every tracked descendant. airlock waits for the grace period (default 2 s; user config `[session] shutdown_grace`, 0–30 s), reaping as processes exit.
+2. **Graceful phase.** `SIGTERM` goes to the agent's process group and to every tracked descendant. muzzle waits for the grace period (default 2 s; user config `[session] shutdown_grace`, 0–30 s), reaping as processes exit.
 3. **Forced phase.** `SIGKILL` goes to every survivor.
-   - **Linux:** each kill is sent through `pidfd_open(pid)`. Before sending, airlock re-checks that the pidfd's process still has a session parent chain, then uses `pidfd_send_signal`. It re-enumerates and repeats until no descendants remain, for at most 50 rounds, 20 ms apart (about 1 s at most): a killed process takes a moment to finish exiting, more on a loaded machine, and back-to-back rounds would report a dying process as a survivor.
-   - **macOS:** immediately before each `kill`, airlock re-checks the process's start time (`PROC_PIDTBSDINFO`) and its slot-marker identification.
+   - **Linux:** each kill is sent through `pidfd_open(pid)`. Before sending, muzzle re-checks that the pidfd's process still has a session parent chain, then uses `pidfd_send_signal`. It re-enumerates and repeats until no descendants remain, for at most 50 rounds, 20 ms apart (about 1 s at most): a killed process takes a moment to finish exiting, more on a loaded machine, and back-to-back rounds would report a dying process as a survivor.
+   - **macOS:** immediately before each `kill`, muzzle re-checks the process's start time (`PROC_PIDTBSDINFO`) and its slot-marker identification.
 4. **macOS sweep** of slot-marked processes:
    - (a) every listener-ledger port still held by a slot-marked process;
    - (b) every slot-marked process re-parented to launchd (an **escape**).
@@ -148,15 +148,15 @@ Sequence:
 
 ## Exit Status
 
-| Agent outcome | airlock's exit |
+| Agent outcome | muzzle's exit |
 |---|---|
 | Exited with code *n* | *n* |
-| Killed by signal *s* | Restore the terminal, reset *s* to `SIG_DFL`, and `raise(s)`, so callers see a genuine signal death (`WIFSIGNALED`). If airlock survives the raise (e.g. *s* is ignored-by-default), exit `128 + s`. |
+| Killed by signal *s* | Restore the terminal, reset *s* to `SIG_DFL`, and `raise(s)`, so callers see a genuine signal death (`WIFSIGNALED`). If muzzle survives the raise (e.g. *s* is ignored-by-default), exit `128 + s`. |
 | Could not execute: `ENOENT` | 127, "command not found" |
 | Could not execute: `EACCES`/`EPERM` and the path is outside the policy's read grants | 126, with the message `denied by policy: <path> is not in any read grant`, plus an audit record |
 | Could not execute: other `EACCES`/`ENOEXEC` | 126, "not executable" |
 
-airlock's own failures (policy, kernel, audit) use exit codes owned by the CLI LLD, which must stay distinct from the codes above.
+muzzle's own failures (policy, kernel, audit) use exit codes owned by the CLI LLD, which must stay distinct from the codes above.
 
 ## Decisions & Alternatives
 

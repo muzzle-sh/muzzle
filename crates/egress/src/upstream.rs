@@ -135,7 +135,7 @@ pub fn from_env(env: &EnvSnapshot) -> (Upstream, Vec<String>) {
     let https = take("https_proxy").or_else(|| all.clone());
     let http = take("http_proxy").or(all);
     if socks {
-        warnings.push("airlock: ignoring the inherited SOCKS proxy setting; airlock chains only through http:// or https:// upstream proxies".to_string());
+        warnings.push("muzzle: ignoring the inherited SOCKS proxy setting; muzzle chains only through http:// or https:// upstream proxies".to_string());
     }
     let no_proxy = get("no_proxy")
         .map(|v| {
@@ -230,7 +230,7 @@ fn hostport(host: &str, port: u16) -> String {
     }
 }
 
-/// The `CONNECT` request airlock sends to the upstream proxy.
+/// The `CONNECT` request muzzle sends to the upstream proxy.
 // @spec EGR-UP-002, EGR-UP-003
 pub fn connect_request(p: &ProxyUrl, host: &str, port: u16) -> Vec<u8> {
     let hp = hostport(host, port);

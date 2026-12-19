@@ -1,4 +1,4 @@
-//! The airlock CA and leaf certificates (EGR-CA, EGR-TLS-001, EGR-TLS-002).
+//! The muzzle CA and leaf certificates (EGR-CA, EGR-TLS-001, EGR-TLS-002).
 
 use std::collections::HashMap;
 use std::io::Write;
@@ -74,7 +74,7 @@ impl Ca {
         p.distinguished_name = rcgen::DistinguishedName::new();
         p.distinguished_name.push(
             DnType::CommonName,
-            format!("airlock local interception CA ({user}@{hostname})"),
+            format!("muzzle local interception CA ({user}@{hostname})"),
         );
         p.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         p.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];

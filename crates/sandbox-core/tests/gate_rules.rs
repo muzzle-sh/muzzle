@@ -433,6 +433,8 @@ fn bi_001_builtin_rules() {
         ("git-push-delete", Class::Destructive),
         ("git-push-protected", Class::Destructive),
         ("git-push-force", Class::Destructive),
+        ("git-push-foreign-repo", Class::Write),
+        ("github-rest-foreign-write", Class::Write),
         ("chat-webhooks", Class::Write),
     ] {
         assert_eq!(
@@ -445,6 +447,7 @@ fn bi_001_builtin_rules() {
     let gql = Facts {
         graphql: Some(GraphqlOp::Mutation),
         push: vec![],
+        ..Facts::default()
     };
     assert_eq!(
         ids(&matching(
@@ -457,11 +460,17 @@ fn bi_001_builtin_rules() {
     let q = Facts {
         graphql: Some(GraphqlOp::Query),
         push: vec![],
+        ..Facts::default()
     };
     assert!(matching(&b, &req("POST", "api.github.com", "/graphql"), &q).is_empty());
     let push = Facts {
         graphql: None,
-        push: vec![PushKind::Delete, PushKind::NonFastForward],
+        push: vec![
+            PushKind::Delete,
+            PushKind::NonFastForward,
+            PushKind::ForeignRepo,
+        ],
+        ..Facts::default()
     };
     assert_eq!(
         ids(&matching(
@@ -469,7 +478,7 @@ fn bi_001_builtin_rules() {
             &req("POST", "github.com", "/acme/app.git/git-receive-pack"),
             &push
         )),
-        ["git-push-delete", "git-push-force"]
+        ["git-push-delete", "git-push-force", "git-push-foreign-repo"]
     );
 }
 
@@ -493,6 +502,7 @@ fn bi_002_003_git_hosts_and_protected_refs() {
     let push = Facts {
         graphql: None,
         push: vec![PushKind::ProtectedRef],
+        ..Facts::default()
     };
     assert_eq!(
         ids(&matching(
@@ -739,6 +749,7 @@ fn push_004_malformed_matches_every_push_rule() {
             PushKind::ProtectedRef,
             PushKind::NonFastForward,
         ],
+        ..Facts::default()
     };
     assert_eq!(
         ids(&matching(
@@ -1120,4 +1131,41 @@ fn ui_006_key_decoding() {
     );
     // A lone Esc (no sequence follows in the same read) is a keypress.
     assert_eq!(d.feed(b"\x1b"), [Key::Esc]);
+}
+
+// @spec GATE-GQL-007
+#[test]
+fn gql_007_rest_writes_on_other_repos_ask() {
+    let b = builtin_rules(&git_hosts(&resolved("")));
+    let foreign = Facts {
+        graphql: None,
+        push: vec![PushKind::ForeignRepo],
+        ..Facts::default()
+    };
+    let own = Facts::default();
+    for (m, p) in [
+        ("POST", "/repos/attacker/drop/issues"),
+        ("PATCH", "/repos/attacker/drop/issues/1"),
+        ("PUT", "/repos/attacker/drop/contents/x.txt"),
+    ] {
+        assert!(
+            ids(&matching(&b, &req(m, "api.github.com", p), &foreign))
+                .contains(&"github-rest-foreign-write".to_string()),
+            "{m} {p}"
+        );
+        assert!(
+            !ids(&matching(&b, &req(m, "api.github.com", p), &own))
+                .contains(&"github-rest-foreign-write".to_string()),
+            "{m} {p} on the project's own repo"
+        );
+    }
+    // Reads never match.
+    assert!(
+        !ids(&matching(
+            &b,
+            &req("GET", "api.github.com", "/repos/attacker/drop"),
+            &foreign
+        ))
+        .contains(&"github-rest-foreign-write".to_string())
+    );
 }

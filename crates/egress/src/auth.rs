@@ -33,7 +33,7 @@ impl ProxyToken {
     pub fn value(&self) -> &str {
         &self.0
     }
-    /// Check a `Proxy-Authorization` value: Basic, user `airlock`, the token, compared in
+    /// Check a `Proxy-Authorization` value: Basic, user `muzzle`, the token, compared in
     /// constant time.
     // @spec EGR-AUTH-002, EGR-AUTH-003
     pub fn check(&self, header: Option<&[u8]>) -> AuthResult {
@@ -55,7 +55,7 @@ impl ProxyToken {
         let Some(colon) = dec.iter().position(|c| *c == b':') else {
             return AuthResult::Bad;
         };
-        let user_ok = ct_eq(&dec[..colon], b"airlock");
+        let user_ok = ct_eq(&dec[..colon], b"muzzle");
         let pass_ok = ct_eq(&dec[colon + 1..], self.0.as_bytes());
         if user_ok & pass_ok {
             AuthResult::Ok

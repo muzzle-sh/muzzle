@@ -68,6 +68,7 @@ pub struct ResolvedPolicy {
     pub prompt_timeout: Option<u32>,
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
+    pub push_repos: Vec<Rule<String>>,
     pub guard_review_paths: Vec<Rule<String>>,
     pub env_pass: Vec<Rule<String>>,
     pub warnings: WarningsSection,
@@ -280,11 +281,14 @@ pub fn merge_layers(
     let mut allow: Vec<Rule<DomainPattern>> = vec![];
     let mut ports: Vec<Rule<u16>> = vec![];
     let mut sockets: Vec<PathRule> = vec![];
-    let mut unknown = Unknown::Prompt;
+    // @spec POL-MERGE-010
+    let mut any_prompt = false;
+    let mut any_deny = false;
     let mut creds = vec![];
     let mut gates = vec![];
     let mut git_hosts: Vec<Rule<DomainPattern>> = vec![];
     let mut protected_refs: Vec<Rule<String>> = vec![];
+    let mut push_repos: Vec<Rule<String>> = vec![];
     let mut review: Vec<Rule<String>> = vec![];
     let mut env_pass: Vec<Rule<String>> = vec![];
     let mut warnings = WarningsSection::default();
@@ -333,12 +337,10 @@ pub fn merge_layers(
                 sockets.push(p);
             }
         }
-        if l.network
-            .unknown
-            .as_ref()
-            .is_some_and(|u| u.value == Unknown::Deny)
-        {
-            unknown = Unknown::Deny;
+        match l.network.unknown.as_ref().map(|u| u.value) {
+            Some(Unknown::Deny) => any_deny = true,
+            Some(Unknown::Prompt) => any_prompt = true,
+            None => {}
         }
         for c in &l.credentials {
             merge_named(
@@ -360,6 +362,7 @@ pub fn merge_layers(
         }
         union(&mut git_hosts, &l.gating.git_hosts, |v| v.clone());
         union(&mut protected_refs, &l.gating.protected_refs, |v| v.clone());
+        union(&mut push_repos, &l.gating.push_repos, |v| v.clone());
         union(&mut review, &l.guard_review_paths, |v| v.clone());
         union(&mut env_pass, &l.env_pass, |v| v.clone());
         if let Some(w) = &l.warnings {
@@ -481,13 +484,18 @@ pub fn merge_layers(
             allow,
             loopback_ports: ports,
             unix_sockets: sockets,
-            unknown,
+            unknown: if any_prompt && !any_deny {
+                Unknown::Prompt
+            } else {
+                Unknown::Deny
+            },
         },
         credentials: creds.into_iter().map(|(_, r)| r).collect(),
         gates: gates.into_iter().map(|(_, r)| r).collect(),
         prompt_timeout,
         git_hosts,
         protected_refs,
+        push_repos,
         guard_review_paths: review,
         env_pass,
         warnings,
@@ -557,7 +565,7 @@ impl H {
 /// SHA-256 of a canonical serialization of every setting, without provenance (POL-MERGE-007).
 fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     let mut h = H(Sha256::new());
-    h.str("airlock-policy-v1");
+    h.str("muzzle-policy-v1");
     h.paths("read", &r.filesystem.read);
     h.paths("write", &r.filesystem.write);
     h.paths("deny", &r.filesystem.deny);
@@ -601,6 +609,7 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
         "protected_refs",
         r.protected_refs.iter().map(|x| x.value.as_str()),
     );
+    h.strs("push_repos", r.push_repos.iter().map(|x| x.value.as_str()));
     h.strs(
         "review_paths",
         r.guard_review_paths.iter().map(|x| x.value.as_str()),

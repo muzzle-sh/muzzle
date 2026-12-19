@@ -12,8 +12,8 @@ The kernel layer (LNX/MAC) makes the supervisor's loopback proxy the agent's **o
 - DNS resolution and checks on resolved destination addresses;
 - deciding between an opaque tunnel and TLS interception;
 - upstream connections, including chaining through an inherited corporate proxy;
-- the airlock CA, the agent-facing trust files and runtime trust variables;
-- `airlock trust install/uninstall/refresh/rotate`;
+- the muzzle CA, the agent-facing trust files and runtime trust variables;
+- `muzzle trust install/uninstall/refresh/rotate`;
 - the git SSH→HTTPS rewrite;
 - the proxy-related environment variables given to the agent.
 
@@ -24,14 +24,14 @@ It does **not** own:
 Guiding principles:
 
 1. **Fail closed.** Any error in parsing, resolution, policy lookup, TLS or upstream verification ends in a denial with a reason. Traffic is never forwarded unchecked.
-2. **One interpretation of every byte.** On intercepted and forward-proxied traffic, airlock parses each request strictly, rejects anything ambiguous, and sends upstream only what it re-serialized from its own parse. The upstream never sees a request boundary airlock didn't see. This closes request smuggling, which would otherwise let one request carry another's substituted credential past GATE.
+2. **One interpretation of every byte.** On intercepted and forward-proxied traffic, muzzle parses each request strictly, rejects anything ambiguous, and sends upstream only what it re-serialized from its own parse. The upstream never sees a request boundary muzzle didn't see. This closes request smuggling, which would otherwise let one request carry another's substituted credential past GATE.
 3. **Tunnel by default; intercept only where needed.** A host is intercepted only when it has a credential binding or a gate rule that inspects requests, or is on the built-in code-and-package host list. Everything else is an opaque byte tunnel. That keeps TLS breakage and latency confined to those destinations.
-4. **Never weaken upstream TLS.** On intercepted connections, airlock verifies the upstream certificate at least as strictly as the client would.
-5. **Work on corporate networks.** An inherited mandatory proxy and inherited CA roots keep working, both for airlock's own upstream connections and for the agent's trust bundle.
+4. **Never weaken upstream TLS.** On intercepted connections, muzzle verifies the upstream certificate at least as strictly as the client would.
+5. **Work on corporate networks.** An inherited mandatory proxy and inherited CA roots keep working, both for muzzle's own upstream connections and for the agent's trust bundle.
 6. **Budgets:**
    - startup share **≤ 150 µs on Linux** and **≤ 250 µs on macOS**, where the file-system calls that check the CA and trust files, and the listener thread spawn, cost two to three times as much;
    - added latency per request **≤ 1 ms at p99**, excluding upstream network time and TLS handshakes;
-   - the whole airlock process **< 15 MB** RSS at idle.
+   - the whole muzzle process **< 15 MB** RSS at idle.
 
 ## Listener and Client Authentication
 
@@ -45,8 +45,8 @@ The listener stops accepting at shutdown (PROC-STOP-002).
 ### Per-session token (both OSes)
 
 - A 256-bit random value, generated at startup and registered with the audit scrubber (AUD-SCRUB-003) before any record could contain it. It changes every session. A process from an earlier or crashed session can reach a reused slot port but can't use the proxy (D1).
-- The agent receives it as the userinfo of every proxy URL: `http://airlock:<token>@127.0.0.1:<port>` (*Agent Environment Contributions*). Clients send it as `Proxy-Authorization: Basic base64("airlock:<token>")`.
-- **Challenge first.** A `CONNECT` or forward request without `Proxy-Authorization` gets `407 Proxy Authentication Required` with `Proxy-Authenticate: Basic realm="airlock"`, and the connection is **kept open** so the client can retry on it. git's default `http.proxyAuthMethod=anyauth` sends no credentials until it sees this challenge.
+- The agent receives it as the userinfo of every proxy URL: `http://muzzle:<token>@127.0.0.1:<port>` (*Agent Environment Contributions*). Clients send it as `Proxy-Authorization: Basic base64("muzzle:<token>")`.
+- **Challenge first.** A `CONNECT` or forward request without `Proxy-Authorization` gets `407 Proxy Authentication Required` with `Proxy-Authenticate: Basic realm="muzzle"`, and the connection is **kept open** so the client can retry on it. git's default `http.proxyAuthMethod=anyauth` sends no credentials until it sees this challenge.
 - A wrong token, a non-Basic scheme or a malformed header gets `407`, and the connection is closed. After 20 failures within one second across the listener, further failing connections are closed without a response for the rest of that second. Every failure is recorded as `net.request` with reason `client_unauthenticated` (coalesced per AUD flood control). The comparison is constant-time.
 - `Proxy-Authorization` is **never forwarded** upstream (*Header hygiene*).
 
@@ -60,11 +60,11 @@ macOS has no equivalent: Seatbelt offers no peer attribution. There the token al
 
 ## HTTP Parsing and Re-serialization
 
-Applies to every request airlock parses: `CONNECT` requests, forward-proxy requests, and every request inside an intercepted TLS session.
+Applies to every request muzzle parses: `CONNECT` requests, forward-proxy requests, and every request inside an intercepted TLS session.
 
 ### Strict parsing (RFC 9112)
 
-airlock rejects the request with `400` (reason `malformed_request`) and closes the connection when any of these holds:
+muzzle rejects the request with `400` (reason `malformed_request`) and closes the connection when any of these holds:
 
 - The request line isn't exactly `METHOD SP target SP HTTP/1.1` (or `HTTP/1.0`) followed by CRLF. A bare LF, extra whitespace, or a method outside the token grammar is an error.
 - A header name has characters outside the token grammar, or whitespace before the colon.
@@ -83,15 +83,15 @@ airlock rejects the request with `400` (reason `malformed_request`) and closes t
   - method and target;
   - version `HTTP/1.1`;
   - header fields in their received order, after hygiene and CRED edits;
-  - a body re-framed by airlock. A body with `Content-Length` is sent with the same length. A chunked body is re-chunked, and chunk extensions are dropped. Trailers are forwarded after GATE and CRED have seen them.
-- Raw client bytes are never copied upstream. Upstream framing quirks can't be reached through airlock.
-- **One request at a time.** airlock reads the next request from a client connection only after the previous response is complete. Pipelined bytes wait in the socket buffer.
+  - a body re-framed by muzzle. A body with `Content-Length` is sent with the same length. A chunked body is re-chunked, and chunk extensions are dropped. Trailers are forwarded after GATE and CRED have seen them.
+- Raw client bytes are never copied upstream. Upstream framing quirks can't be reached through muzzle.
+- **One request at a time.** muzzle reads the next request from a client connection only after the previous response is complete. Pipelined bytes wait in the socket buffer.
 - **One upstream connection per client connection.** Upstream connections are never shared between client connections, so one client's request can't be prefixed onto another's.
-- If an upstream response's framing is invalid or ambiguous by the same rules, airlock returns `502` (`upstream_malformed`) and closes both connections.
+- If an upstream response's framing is invalid or ambiguous by the same rules, muzzle returns `502` (`upstream_malformed`) and closes both connections.
 
 ### Header hygiene
 
-Before forwarding, airlock removes:
+Before forwarding, muzzle removes:
 - `Proxy-Authorization`, `Proxy-Connection` and `Proxy-Authenticate`;
 - the hop-by-hop fields `Connection`, `Keep-Alive`, `TE` (except `TE: trailers` on HTTP/2), `Trailer` and `Upgrade` (except in an upgrade handshake), and every field named in `Connection`.
 
@@ -108,7 +108,7 @@ Before forwarding, airlock removes:
 |---|---|
 | `CONNECT host:port` | Tunnel or intercept, see *Mode*. |
 | Absolute-form `http://`, e.g. `GET http://host/path HTTP/1.1` | Forwarded in plaintext after the same checks. Port 80 must be allowed explicitly (POL-NET-002). GATE evaluates it like an intercepted request. CRED never substitutes into it. |
-| Absolute-form `https://`, e.g. `GET https://host/path HTTP/1.1` (sent by axios and some other clients) | The loopback hop is plaintext. airlock originates TLS to the upstream itself, with full upstream verification, and runs the same pipeline as an intercepted request (GATE, CRED). Treated as intercepted whatever the host's mode would otherwise be. |
+| Absolute-form `https://`, e.g. `GET https://host/path HTTP/1.1` (sent by axios and some other clients) | The loopback hop is plaintext. muzzle originates TLS to the upstream itself, with full upstream verification, and runs the same pipeline as an intercepted request (GATE, CRED). Treated as intercepted whatever the host's mode would otherwise be. |
 | Origin-form requests, or any other scheme | `400`, recorded. |
 
 The proxy speaks HTTP/1.1 to clients on the plaintext listener.
@@ -127,7 +127,7 @@ authenticate client (token; Linux: published peer port)
   ─▶ resolve (best effort when chaining) ─▶ classify addresses ─▶ nothing usable? ─▶ 403
   ─▶ choose mode (tunnel | intercept)
   ─▶ tunnel: client TLS peek + SNI check ─▶ connect upstream ─▶ splice bytes
-  ─▶ intercept: TLS-terminate with an airlock leaf cert ─▶ per request:
+  ─▶ intercept: TLS-terminate with a muzzle leaf cert ─▶ per request:
         host check ─▶ CRED.check (foreign credentials) ─▶ GATE.evaluate ─▶ CRED.substitute ─▶ forward
         ─▶ CRED.scrub(response) ─▶ client
   ─▶ record net.request
@@ -139,8 +139,9 @@ authenticate client (token; Linux: published peer port)
 
 - A `CONNECT` or forward-request host is normalized like policy patterns: lowercase, IDNA → punycode, trailing dot stripped. A host that fails normalization gets `400`.
 - An IP-literal target must match an IP-literal allow entry exactly. A hostname allow entry never covers an IP-literal request.
-- A target in a form POL bans in every layer, i.e. a loopback, link-local, metadata or unspecified IP literal, is denied with `403` (`destination_address_blocked`) without consulting GATE.
-- No allow entry and no GATE approval: `403` with header `X-Airlock-Denied: <reason>`, and a one-line plain-text body naming the host and how to allow it (`airlock.toml` `network.allow`).
+- A target in a form POL bans in every layer, i.e. a link-local, metadata or unspecified IP literal, is denied with `403` (`destination_address_blocked`) without consulting GATE.
+- A loopback target (the name `localhost`, or a loopback IP literal) is the agent's own dev server, not the outside world. It skips the allowlist and GATE's network-access decision, and is allowed only when the port is in `network.loopback_ports` or the platform reports a session process listening on it (LNX-NET-009, MAC-NET-006). The session-listened check runs again after the connect, so a listener that a host process swapped in during the connect is never reached. Anything else on loopback: `403` (`loopback_not_session_listener`), naming the port and `network.loopback_ports`. This is how macOS clients reach the agent's own servers: Seatbelt can't decide per connection, so loopback HTTP is routed through the proxy instead (`NO_PROXY` below).
+- No allow entry and no GATE approval: `403` with header `X-Muzzle-Denied: <reason>`, and a one-line plain-text body naming the host and how to allow it (`muzzle.toml` `network.allow`).
 
 ## DNS Resolution and Destination Checks
 
@@ -168,8 +169,8 @@ Addresses that fail are dropped. If none remain, the request gets `403` (`destin
 
 ### Upstream connect
 
-- airlock connects to the addresses that passed, in resolver order. If an attempt hasn't succeeded within **250 ms**, it starts the next one (RFC 8305 connection-attempt delay, without the asynchronous DNS part). The overall connect timeout is 10 s.
-- airlock connects to exactly the addresses it checked. Nothing re-resolves the name between check and connect.
+- muzzle connects to the addresses that passed, in resolver order. If an attempt hasn't succeeded within **250 ms**, it starts the next one (RFC 8305 connection-attempt delay, without the asynchronous DNS part). The overall connect timeout is 10 s.
+- muzzle connects to exactly the addresses it checked. Nothing re-resolves the name between check and connect.
 
 ## Corporate Upstream Proxy
 
@@ -180,10 +181,10 @@ Many corporate networks reach the internet only through a mandatory proxy, and s
   - `no_proxy`/`NO_PROXY`.
 
   Upstream proxy schemes `http://` and `https://` are supported. A `socks*://` value is ignored, with one startup warning (no SOCKS upstream in v1).
-- **Use.** For a destination not excluded by the inherited `NO_PROXY` (curl's matching rules), airlock connects to the corporate proxy. It issues `CONNECT host:port` for TLS and tunnels, or an absolute-form request for plain `http`.
+- **Use.** For a destination not excluded by the inherited `NO_PROXY` (curl's matching rules), muzzle connects to the corporate proxy. It issues `CONNECT host:port` for TLS and tunnels, or an absolute-form request for plain `http`.
   - Credentials in the inherited proxy URL's userinfo are sent as `Proxy-Authorization: Basic` to that proxy only. They stay in the supervisor and never reach the agent's environment.
   - Other proxy auth schemes (NTLM, Negotiate) are unsupported in v1 and fail with `502` (`upstream_proxy_auth`).
-- **Address checks while chaining.** For a host that is allowed (*No lookup before the decision*), airlock still resolves the name locally and applies the address classification when resolution succeeds. A name that resolves locally to a blocked address is refused, chaining or not. When local resolution fails, which is common where only the proxy resolves external names, the request proceeds by hostname through the corporate proxy. The corporate proxy is then the network boundary.
+- **Address checks while chaining.** For a host that is allowed (*No lookup before the decision*), muzzle still resolves the name locally and applies the address classification when resolution succeeds. A name that resolves locally to a blocked address is refused, chaining or not. When local resolution fails, which is common where only the proxy resolves external names, the request proceeds by hostname through the corporate proxy. The corporate proxy is then the network boundary.
 - **Upstream TLS trust.** The upstream verifier trusts the platform roots **plus** every certificate from the inherited CA variables (*Bundle contents*). A TLS-inspecting corporate proxy's root is accepted when the developer's environment already trusts it.
 - Every `net.request` records whether it was chained.
 
@@ -194,11 +195,11 @@ A `CONNECT` is **intercepted** when any of these holds:
 - a gate rule that needs request inspection (method, path or body) matches the host (GATE);
 - the host is on the built-in **code-and-package host list**: `github.com`, `gitlab.com`, `bitbucket.org`, `registry.npmjs.org`, `upload.pypi.org`, `crates.io`. These are where an agent could push or publish project code with an attacker's credentials. Interception lets CRED deny foreign credentials there even when no credential is bound.
 
-Otherwise it is **tunneled**: airlock connects upstream and copies bytes both ways without parsing HTTP.
+Otherwise it is **tunneled**: muzzle connects upstream and copies bytes both ways without parsing HTTP.
 
 ### Client TLS peek
 
-For every `CONNECT`, airlock first reads the client's opening bytes, with a **10 s** timeout (`tls_peek_timeout` on expiry):
+For every `CONNECT`, muzzle first reads the client's opening bytes, with a **10 s** timeout (`tls_peek_timeout` on expiry):
 
 | Client's first bytes | Tunnel | Intercept |
 |---|---|---|
@@ -208,18 +209,18 @@ For every `CONNECT`, airlock first reads the client's opening bytes, with a **10
 
 The SNI check on tunnels stops one allowed name from fronting for another at the TLS layer.
 - A client using Encrypted Client Hello presents an outer SNI for the provider's public name, so ECH to tunneled hosts is refused with `sni_mismatch`. Clients fall back to plain TLS when ECH fails.
-- **Residual:** domain fronting by `Host` header *inside* a tunneled TLS session is invisible to airlock. This is documented. A host where it matters can be intercepted by adding a gate rule for it.
+- **Residual:** domain fronting by `Host` header *inside* a tunneled TLS session is invisible to muzzle. This is documented. A host where it matters can be intercepted by adding a gate rule for it.
 
 ## TLS Interception
 
-- **Client side.** airlock presents a leaf certificate for the `CONNECT` host, signed by the airlock CA (*CA*):
+- **Client side.** muzzle presents a leaf certificate for the `CONNECT` host, signed by the muzzle CA (*CA*):
   - an ECDSA P-256 key, one per session, reused for all leaves;
   - SAN set to the host: a DNS name, or an IP address for IP literals;
   - `basicConstraints CA:FALSE`, `keyUsage digitalSignature`, `extendedKeyUsage serverAuth`, and subject and authority key identifiers (Apple's verifier rejects server certificates without the serverAuth EKU);
   - validity from 1 h before minting to 24 h after. A cached leaf with less than 1 h left is re-minted.
 
   Leaves are cached in memory per host, at most 1024, least recently used evicted.
-- **ALPN.** airlock reads the ALPN list from the client's ClientHello and offers the same list upstream. It completes the upstream handshake first, then completes the client handshake, selecting the protocol the upstream chose. The client and upstream therefore always speak the same HTTP version through airlock. There's no extra round trip compared with a direct connection: the client's handshake simply finishes after the upstream's.
+- **ALPN.** muzzle reads the ALPN list from the client's ClientHello and offers the same list upstream. It completes the upstream handshake first, then completes the client handshake, selecting the protocol the upstream chose. The client and upstream therefore always speak the same HTTP version through muzzle. There's no extra round trip compared with a direct connection: the client's handshake simply finishes after the upstream's.
 - **Upstream verification** uses the **platform verifier** (`rustls-platform-verifier`):
   - **macOS:** Security.framework trust evaluation. It honors user and admin trust settings, enterprise-installed roots, and the platform's revocation checking.
   - **Linux:** webpki path validation against the system bundle, the first that exists of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem` and `/etc/ssl/cert.pem`. No revocation checking (documented).
@@ -227,13 +228,13 @@ The SNI check on tunnels stops one allowed name from fronting for another at the
 
   A verification failure is answered to the client as `502` (`upstream_tls_invalid`). **No option disables upstream verification.**
 - **HTTP/1.1 inside the session.** Requests are handled one at a time with the strict parser above.
-- **HTTP/2 inside the session.** When the upstream selects `h2` (so the client gets `h2` too, per ALPN above), airlock speaks HTTP/2 on both sides and bridges stream to stream. Everything else about the session is unchanged; only the framing differs.
+- **HTTP/2 inside the session.** When the upstream selects `h2` (so the client gets `h2` too, per ALPN above), muzzle speaks HTTP/2 on both sides and bridges stream to stream. Everything else about the session is unchanged; only the framing differs.
   - **Runtime.** The connection's own thread, after both TLS handshakes, starts a tokio *current-thread* runtime for that connection alone and runs the bridge on it. Nothing async exists before `h2` is negotiated, so session start-up and HTTP/1.1 interception are unaffected. The already-handshaken rustls connections are driven by a small adapter over tokio's `TcpStream` (no `tokio-rustls`).
-  - **One upstream connection per client connection.** Each client stream gets one upstream stream on it. Flow control is end to end: airlock reads a client stream's body only as fast as the upstream stream accepts it, and the reverse for responses, so no body is buffered beyond GATE's prefix and the scrubber's hold-back.
+  - **One upstream connection per client connection.** Each client stream gets one upstream stream on it. Flow control is end to end: muzzle reads a client stream's body only as fast as the upstream stream accepts it, and the reverse for responses, so no body is buffered beyond GATE's prefix and the scrubber's hold-back.
   - **Per stream, in order:** (1) validate the request head (below); (2) run the pipeline (`ProxyHooks::request`: CRED check → GATE → substitution) on tokio's blocking pool, so a GATE prompt waiting for the developer blocks only that stream; (3) on allow, open the upstream stream and copy the body, applying GATE's body-prefix rule exactly as for HTTP/1.1; (4) send the response head back, and the body and trailers through a per-stream CRED scrubber. Each stream records its own `net.request`, as an HTTP/1.1 request would.
-  - **Request validation** (EGR-TLS-006), before the pipeline: no connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`, and `TE` other than `trailers`); lowercase field names only; exactly the four request pseudo-headers `:method`, `:scheme` (`https`), `:path` (starting with `/`, or `*` for `OPTIONS`) and `:authority`, each once and before every regular field, else `400` (`malformed_request`); a `Host` field, if present, equal to `:authority`, else `400` (RFC 9113 §8.3.1; otherwise policy could see one host while the upstream routes on the other); `:authority` valid by EGR-HTTP-006 and equal to the `CONNECT` host (port optional when it equals the `CONNECT` port), else `421` (`host_mismatch`); `:method` `CONNECT` refused with `405` (no extended CONNECT, so `SETTINGS_ENABLE_CONNECT_PROTOCOL` is never sent and WebSocket clients fall back to HTTP/1.1). A failed check answers that stream only, with the same status and `X-Airlock-Denied` reason as HTTP/1.1; other streams continue.
+  - **Request validation** (EGR-TLS-006), before the pipeline: no connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`, and `TE` other than `trailers`); lowercase field names only; exactly the four request pseudo-headers `:method`, `:scheme` (`https`), `:path` (starting with `/`, or `*` for `OPTIONS`) and `:authority`, each once and before every regular field, else `400` (`malformed_request`); a `Host` field, if present, equal to `:authority`, else `400` (RFC 9113 §8.3.1; otherwise policy could see one host while the upstream routes on the other); `:authority` valid by EGR-HTTP-006 and equal to the `CONNECT` host (port optional when it equals the `CONNECT` port), else `421` (`host_mismatch`); `:method` `CONNECT` refused with `405` (no extended CONNECT, so `SETTINGS_ENABLE_CONNECT_PROTOCOL` is never sent and WebSocket clients fall back to HTTP/1.1). A failed check answers that stream only, with the same status and `X-Muzzle-Denied` reason as HTTP/1.1; other streams continue.
   - **ALPN order makes translation unnecessary.** The upstream handshake finishes first and the client is offered only the protocol the upstream selected, so a client stream is never on `h2` while its upstream is on HTTP/1.1, or the reverse.
-  - **Settings.** Upstream: `SETTINGS_ENABLE_PUSH = 0`; any `PUSH_PROMISE` is a connection error. Client side: airlock never pushes, advertises at most 100 concurrent streams, and the same 64 KiB header-list limit as an HTTP/1.1 request head.
+  - **Settings.** Upstream: `SETTINGS_ENABLE_PUSH = 0`; any `PUSH_PROMISE` is a connection error. Client side: muzzle never pushes, advertises at most 100 concurrent streams, and the same 64 KiB header-list limit as an HTTP/1.1 request head.
   - **Denials and failures.** A pipeline denial answers its stream (`403`, reason as for HTTP/1.1). An upstream `RST_STREAM` is passed to the client stream; an upstream connection failure fails every open stream with `502` if its response head hasn't been sent, else with `RST_STREAM`.
   - **Degraded and shutdown** reach HTTP/2 connections the same way as HTTP/1.1: the connection's sockets are registered with the proxy, and shutting them down ends the runtime's I/O and the thread.
 - **Bodies** stream through, except that GATE may require a request-body prefix to be buffered (GATE owns when and how much). Responses stream back through CRED's scrubber.
@@ -247,24 +248,24 @@ The SNI check on tunnels stops one allowed name from fronting for another at the
 
 ## Certificate Authority and Runtime Trust
 
-### The airlock CA
+### The muzzle CA
 
-- **One CA per user, persistent.** `airlock trust install` adds a stable certificate to the macOS Keychain, and a per-session CA can't be trusted that way.
+- **One CA per user, persistent.** `muzzle trust install` adds a stable certificate to the macOS Keychain, and a per-session CA can't be trusted that way.
   - It is an ECDSA P-256 root with `CA:TRUE, pathlen:0`, `keyUsage keyCertSign, cRLSign`, a subject key identifier, and 10-year validity. It is generated on first use.
-  - Subject: `CN=airlock local interception CA (<username>@<hostname>)`.
+  - Subject: `CN=muzzle local interception CA (<username>@<hostname>)`.
 - **Private key.** Stored at `<state dir>/ca/ca.key`, mode `0600`. The state dir is a protected path (POL-PROT-002) and is integrity-checked (POL-LOC-005), so the agent can never read the key.
-- **Rotation.** `airlock trust rotate` generates a new CA and rebuilds the trust files. If the old CA was installed in the Keychain, it is removed and the new one installed. Running sessions keep their in-memory CA, and their agents may fail on intercepted hosts once the bundle changes (documented).
+- **Rotation.** `muzzle trust rotate` generates a new CA and rebuilds the trust files. If the old CA was installed in the Keychain, it is removed and the new one installed. Running sessions keep their in-memory CA, and their agents may fail on intercepted hosts once the bundle changes (documented).
 - **Risk.** Once the CA is trusted in the Keychain, anyone holding the key can intercept that user's TLS in *any* application that trusts the login keychain. Protecting the key is therefore critical. `trust install` is opt-in, and its prompt states this risk.
 
 ### Trust directory
 
-The agent must be able to read the trust files, so they can't live in the protected state dir. EGR writes **public certificates only** to `<cache dir>/trust/`. `<cache dir>` is resolved like POL's config and state dirs: `$XDG_CACHE_HOME/airlock` if absolute, otherwise `<home>/.cache/airlock` (POL-LOC).
+The agent must be able to read the trust files, so they can't live in the protected state dir. EGR writes **public certificates only** to `<cache dir>/trust/`. `<cache dir>` is resolved like POL's config and state dirs: `$XDG_CACHE_HOME/muzzle` if absolute, otherwise `<home>/.cache/muzzle` (POL-LOC).
 
 | File | Contents | Used by |
 |---|---|---|
-| `bundle.pem` | inherited CA certificates + platform roots + airlock CA | replacement-style variables (`SSL_CERT_FILE` …) |
-| `extra.pem` | inherited CA certificates + airlock CA | additive variables (`NODE_EXTRA_CA_CERTS`) |
-| `airlock-ca.pem` | airlock CA only | `trust install`; documentation |
+| `bundle.pem` | inherited CA certificates + platform roots + muzzle CA | replacement-style variables (`SSL_CERT_FILE` …) |
+| `extra.pem` | inherited CA certificates + muzzle CA | additive variables (`NODE_EXTRA_CA_CERTS`) |
+| `muzzle-ca.pem` | muzzle CA only | `trust install`; documentation |
 
 - **Grants.** The built-in policy grants `<cache dir>/trust` read-only, and puts `<cache dir>` in the persistence (`deny_write`) category (POL). The agent can read the files but never replace them.
 - **Stable paths.** File names never change. The agent's environment and the macOS compiled-profile cache key (MAC-SLOT-005) therefore stay constant across sessions.
@@ -280,15 +281,15 @@ The agent must be able to read the trust files, so they can't live in the protec
 - **Platform roots:**
   - **Linux:** the system bundle (first of the paths above).
   - **macOS:** the System Roots keychain's anchors, plus certificates from the admin and user trust-settings domains that are trusted as roots for the SSL policy (`SecTrustSettingsCopyCertificates`, `SecTrustSettingsCopyTrustSettings`). Certificates the user or admin marked as distrusted are excluded.
-- Duplicates are removed by certificate hash. Output order: inherited, platform, airlock CA.
+- Duplicates are removed by certificate hash. Output order: inherited, platform, muzzle CA.
 
 ### Rebuilding
 
-- **Cache key:** (path, size, mtime, inode) for every inherited CA source and the Linux system bundle, the airlock CA fingerprint, and on macOS a 24 h age limit. The key is stored next to the files.
+- **Cache key:** (path, size, mtime, inode) for every inherited CA source and the Linux system bundle, the muzzle CA fingerprint, and on macOS a 24 h age limit. The key is stored next to the files.
 - **At startup** EGR only `stat`s the sources and compares the key, which fits the budget. If the key matches, nothing is rebuilt.
 - **Stale, with a previous bundle present:** the previous files are used, and a rebuild runs in the background.
-- **No bundle at all** (first run), or the airlock CA changed: built synchronously, a one-time cost.
-- `airlock trust refresh` forces a rebuild.
+- **No bundle at all** (first run), or the muzzle CA changed: built synchronously, a one-time cost.
+- `muzzle trust refresh` forces a rebuild.
 
 ### Environment for runtimes
 
@@ -303,16 +304,16 @@ Several of these are claims about specific client versions. They are tracked as 
 
 **macOS Keychain-only clients** (Go programs such as `gh`, `rustls-platform-verifier`, Security.framework tools) ignore these variables:
 - On **tunneled** hosts they work unchanged.
-- On **intercepted** hosts, which always include the code-and-package hosts, they fail TLS until `airlock trust install`. This is documented, and `net.request` records the client-side handshake failure as `client_tls_untrusted`.
+- On **intercepted** hosts, which always include the code-and-package hosts, they fail TLS until `muzzle trust install`. This is documented, and `net.request` records the client-side handshake failure as `client_tls_untrusted`.
 
-### `airlock trust` commands
+### `muzzle trust` commands
 
-- **install (macOS):** `security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db <airlock-ca.pem>`. This is user-domain trust limited to the SSL policy, and it shows one native authorization dialog.
-  - Without a GUI login session (for example over SSH) the dialog can't appear, and the command fails. airlock detects this case, prints that `trust install` needs a logged-in GUI session, and exits non-zero.
+- **install (macOS):** `security add-trusted-cert -r trustRoot -p ssl -k ~/Library/Keychains/login.keychain-db <muzzle-ca.pem>`. This is user-domain trust limited to the SSL policy, and it shows one native authorization dialog.
+  - Without a GUI login session (for example over SSH) the dialog can't appear, and the command fails. muzzle detects this case, prints that `trust install` needs a logged-in GUI session, and exits non-zero.
 - **uninstall (macOS):** `security delete-certificate -Z <sha1> -t ~/Library/Keychains/login.keychain-db`. The `-t` flag also removes the certificate's trust settings.
 - **install / uninstall on Linux:** print that no installation is needed, because the variables cover all supported runtimes, and exit 0.
 - **refresh:** rebuild the trust directory now.
-- **rotate:** see *The airlock CA*.
+- **rotate:** see *The muzzle CA*.
 
 ## Agent Environment Contributions
 
@@ -320,9 +321,9 @@ EGR contributes these variables (PROC-SPAWN-009). Inherited values of the same v
 
 | Variable | Value |
 |---|---|
-| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and lowercase `http_proxy`, `https_proxy`, `all_proxy` | `http://airlock:<token>@127.0.0.1:<port>` |
-| `NO_PROXY`, `no_proxy` | `localhost,127.0.0.1,::1`. Loopback goes direct, where the kernel enforces `network.loopback_ports`. Inherited entries apply to airlock's upstream side only. |
-| `npm_config_proxy`, `npm_config_https_proxy`, `npm_config_noproxy` | the proxy URL; the loopback list. npm reads its own config keys, and a project `.npmrc` would otherwise override the variables. |
+| `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and lowercase `http_proxy`, `https_proxy`, `all_proxy` | `http://muzzle:<token>@127.0.0.1:<port>` |
+| `NO_PROXY`, `no_proxy` | Linux: `localhost,127.0.0.1,::1`; loopback goes direct, where the supervisor allows `network.loopback_ports` and session-listened ports. macOS: empty, so proxy-aware clients send loopback HTTP to the proxy, which reaches session-listened ports (Seatbelt's profile is fixed for the session and can't). Clients that never proxy loopback (Go's `net/http`) still need `network.loopback_ports` on macOS. Inherited entries apply to muzzle's upstream side only. |
+| `npm_config_proxy`, `npm_config_https_proxy`, `npm_config_noproxy` | the proxy URL; the `NO_PROXY` value. npm reads its own config keys, and a project `.npmrc` would otherwise override the variables. |
 | `YARN_HTTP_PROXY`, `YARN_HTTPS_PROXY` | the proxy URL (Yarn Berry ignores the standard variables) |
 | `CARGO_HTTP_PROXY` | the proxy URL (overrides `http.proxy` in a project's `.cargo/config.toml`) |
 | `PIP_PROXY` | the proxy URL (overrides `proxy` in pip's config files) |
@@ -334,13 +335,13 @@ Clients that ignore all of these (e.g. Node < 22.21 code using raw `http` withou
 
 ## Refused Git Pushes
 
-git prints nothing of a `403` body: a push airlock refuses shows only `error: RPC failed; HTTP 403 curl 22`, and neither the agent nor the developer learns why. So when a request that is denied is a git smart-HTTP push (`POST …/git-receive-pack` whose body starts with push commands), EGR answers the way a git host rejects a push, not with `403`:
+git prints nothing of a `403` body: a push muzzle refuses shows only `error: RPC failed; HTTP 403 curl 22`, and neither the agent nor the developer learns why. So when a request that is denied is a git smart-HTTP push (`POST …/git-receive-pack` whose body starts with push commands), EGR answers the way a git host rejects a push, not with `403`:
 
-- `200` with `Content-Type: application/x-git-receive-pack-result` and git's report-status: `unpack ok`, then `ng <ref> airlock: denied (<reason>)` for every ref in the push. git prints `! [remote rejected] HEAD -> main (airlock: denied (denied_noninteractive))` and exits non-zero, as for any rejected push.
-- When the client asked for a sideband (`side-band-64k` or `side-band`, which every current git does), each line of the denial text goes first on band 2. git prints each as `remote: airlock: …`, so the rule and the fix appear in the agent's output and in the developer's terminal.
+- `200` with `Content-Type: application/x-git-receive-pack-result` and git's report-status: `unpack ok`, then `ng <ref> muzzle: denied (<reason>)` for every ref in the push. git prints `! [remote rejected] HEAD -> main (muzzle: denied (denied_noninteractive))` and exits non-zero, as for any rejected push.
+- When the client asked for a sideband (`side-band-64k` or `side-band`, which every current git does), each line of the denial text goes first on band 2. git prints each as `remote: muzzle: …`, so the rule and the fix appear in the agent's output and in the developer's terminal.
 - The rest of the request body is read and discarded before answering (HTTP/1.1), so git doesn't fail with a broken pipe while still sending its pack.
 
-The decision, its audit record (`net.request` deny, `gate.decision`) and the `X-Airlock-Denied` header are unchanged. Only the response's shape follows git's protocol. Any other denied request, including git's first push request (`info/refs?service=git-receive-pack`), still gets the `403`.
+The decision, its audit record (`net.request` deny, `gate.decision`) and the `X-Muzzle-Denied` header are unchanged. Only the response's shape follows git's protocol. Any other denied request, including git's first push request (`info/refs?service=git-receive-pack`), still gets the `403`.
 
 ## Git over SSH
 
@@ -353,7 +354,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 
 `git` then fetches and pushes over HTTPS through the proxy, where CRED supplies the bound token. The `pushInsteadOf` entries are needed because git applies `pushInsteadOf` rather than `insteadOf` to push URLs.
 
-- Requires git ≥ 2.31 (`GIT_CONFIG_COUNT`). Older git uses SSH, which fails because `~/.ssh` is protected and port 22 isn't reachable. airlock checks `git --version` lazily, only when first needed, and warns once.
+- Requires git ≥ 2.31 (`GIT_CONFIG_COUNT`). Older git uses SSH, which fails because `~/.ssh` is protected and port 22 isn't reachable. muzzle checks `git --version` lazily, only when first needed, and warns once.
 - **Conflicts.** git picks the longest matching `insteadOf` prefix. A user rule such as `url."git@github.com:".pushInsteadOf = "https://github.com/"` turns HTTPS pushes back into SSH. After spawning the agent, EGR reads the user's global git config and `{project}`'s git config with a git-config parser (no execution). It emits one warning notice to the CLI per rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
 
 ## Implementation Notes
@@ -383,13 +384,13 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 | macOS listener | Adopt the slot's pre-bound socket | Bind in EGR | No race to rebind the stable slot port. |
 | CA lifetime | Per user, persistent, rotatable | Per session | `trust install` needs a stable root. |
 | Trust files | Public certs in `<cache dir>/trust/`, read-only to the agent | State dir; per-session temp dir | The state dir is unreadable to the agent. A per-session path would defeat the macOS compiled-profile cache. |
-| Trust bundle | Inherited CAs + platform roots + airlock CA | airlock CA only; platform + airlock only | Replacement-style variables would otherwise break every tunneled host and corporate inspection roots. |
-| Corporate proxy | Chain through the inherited proxy; inherited `NO_PROXY` applies upstream | Ignore it | Mandatory proxies are common in large companies, and airlock must not be what breaks egress there. |
+| Trust bundle | Inherited CAs + platform roots + muzzle CA | muzzle CA only; platform + muzzle only | Replacement-style variables would otherwise break every tunneled host and corporate inspection roots. |
+| Corporate proxy | Chain through the inherited proxy; inherited `NO_PROXY` applies upstream | Ignore it | Mandatory proxies are common in large companies, and muzzle must not be what breaks egress there. |
 | Upstream verification | Platform verifier + inherited CAs, never disableable | webpki roots only; opt-out flag | Matches what the client would accept, including enterprise roots. No foot-gun. |
 | Destination checks | Block loopback, metadata, link-local, multicast; private ranges only for exact-host allows | Block private too; allow private for any allow | Stops rebinding into local services and metadata. Wildcards can't reach the intranet, while named corporate hosts still work. |
 | Always-intercepted hosts | Code-and-package hosts | Only bound or gated hosts | Lets CRED catch pushes and publishes with an attacker's credentials. Costs Keychain-only clients a `trust install` on macOS. |
 | axios-style `https://` forward | Originate TLS upstream; same pipeline | Reject with `400` | Common in MCP servers. Only the loopback hop is plaintext. |
-| `NO_PROXY` for the agent | Fixed to loopback | Inherit the user's | Inherited exclusions only produce kernel-denied direct connects. |
+| `NO_PROXY` for the agent | Fixed: loopback on Linux, empty on macOS | Inherit the user's | Inherited exclusions only produce kernel-denied direct connects. Empty on macOS lets the proxy reach the agent's own servers, which the static profile can't. |
 | Unknown domains | Delegate to GATE (prompt or deny) before any DNS lookup; private results after a prompt approval are refused | Resolve first, so the prompt can show private addresses; always deny | The brief's break-glass requirement. Resolving a name the policy may refuse is itself an exfiltration channel through DNS labels. |
 | HTTP/3 / QUIC | Not supported (UDP denied by the kernel) | — | Clients fall back to TCP. |
 

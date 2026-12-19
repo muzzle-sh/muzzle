@@ -16,9 +16,9 @@ pub fn source(kind: LayerKind) -> Source {
     let (provider, location) = match kind {
         LayerKind::Builtin => ("builtin", "builtin:base"),
         LayerKind::Preset => ("builtin", "builtin:preset"),
-        LayerKind::Managed => ("managed", "/etc/airlock/bundle.toml"),
-        LayerKind::User => ("user-file", "/home/u/.config/airlock/config.toml"),
-        LayerKind::Project => ("project-file", "/work/repo/airlock.toml"),
+        LayerKind::Managed => ("managed", "/etc/muzzle/bundle.toml"),
+        LayerKind::User => ("user-file", "/home/u/.config/muzzle/config.toml"),
+        LayerKind::Project => ("project-file", "/work/repo/muzzle.toml"),
     };
     Source {
         provider: provider.into(),
@@ -49,7 +49,7 @@ pub fn rejects(kind: LayerKind, toml: &str, spec: &str) -> PolicyError {
     }
 }
 
-/// A sandbox of real directories: home, project, tmp, and airlock's dirs under home.
+/// A sandbox of real directories: home, project, tmp, and muzzle's dirs under home.
 pub struct World {
     pub _guard: tempfile::TempDir,
     pub home: PathBuf,
@@ -70,9 +70,9 @@ impl World {
         fs::create_dir_all(&tmp).unwrap();
         let loc = Locations {
             home: home.clone(),
-            config_dir: home.join(".config/airlock"),
-            state_dir: home.join(".local/state/airlock"),
-            cache_dir: home.join(".cache/airlock"),
+            config_dir: home.join(".config/muzzle"),
+            state_dir: home.join(".local/state/muzzle"),
+            cache_dir: home.join(".cache/muzzle"),
             cache_home: home.join(".cache"),
             data_home: home.join(".local/share"),
         };
@@ -116,7 +116,7 @@ impl World {
     }
 
     pub fn write_project_file(&self, toml: &str) {
-        fs::write(self.project.join("airlock.toml"), toml).unwrap();
+        fs::write(self.project.join("muzzle.toml"), toml).unwrap();
     }
 
     /// Parse `toml` as a layer of `kind` with a location under this world.

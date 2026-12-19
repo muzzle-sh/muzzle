@@ -53,7 +53,7 @@ const AUTH_HEADERS: [&str; 7] = [
 /// The auth-carrying query parameters.
 const AUTH_PARAMS: [&str; 4] = ["access_token", "private_token", "token", "api_key"];
 
-const ANTHROPIC_HINT: &str = "ANTHROPIC_API_KEY is bound in your environment, so subscription OAuth auth was blocked. Unset ANTHROPIC_API_KEY to use your Claude subscription, or run: claude setup-token && airlock secret set claude-oauth";
+const ANTHROPIC_HINT: &str = "ANTHROPIC_API_KEY is bound in your environment, so subscription OAuth auth was blocked. Unset ANTHROPIC_API_KEY to use your Claude subscription, or run: claude setup-token && muzzle secret set claude-oauth";
 
 struct Bound {
     cred: Credential,
@@ -213,14 +213,14 @@ impl Broker {
         {
             return (
                 format!(
-                    "airlock: request to {host} denied (foreign_credential). {ANTHROPIC_HINT}\n"
+                    "muzzle: request to {host} denied (foreign_credential). {ANTHROPIC_HINT}\n"
                 ),
                 ANTHROPIC_HINT.to_string(),
             );
         }
         let hint = match bound.first() {
             Some(b) => format!(
-                "credential {} ({}) is bound to {host}; send its placeholder{}, or bind a different credential for this host in airlock.toml [[credentials]]",
+                "credential {} ({}) is bound to {host}; send its placeholder{}, or bind a different credential for this host in muzzle.toml [[credentials]]",
                 b.cred.name,
                 b.cred.source.describe(),
                 b.cred
@@ -230,12 +230,12 @@ impl Broker {
                     .unwrap_or_default()
             ),
             None => format!(
-                "{host} accepts only credentials bound by airlock; bind one in airlock.toml [[credentials]]"
+                "{host} accepts only credentials bound by muzzle; bind one in muzzle.toml [[credentials]]"
             ),
         };
         (
             format!(
-                "airlock: request to {host} carried a credential airlock didn't issue (foreign_credential): {hint}\n"
+                "muzzle: request to {host} carried a credential muzzle didn't issue (foreign_credential): {hint}\n"
             ),
             hint,
         )
@@ -308,7 +308,7 @@ impl Broker {
             return Err(deny(
                 503,
                 "audit_degraded",
-                "airlock: the audit log is unavailable; requests are denied (audit_degraded)\n"
+                "muzzle: the audit log is unavailable; requests are denied (audit_degraded)\n"
                     .into(),
             ));
         }
@@ -484,6 +484,6 @@ impl Broker {
 // @spec CRED-SRC-008
 pub fn unavailable_body(name: &str, host: &str, reason: &str) -> String {
     format!(
-        "airlock: credential {name} is unavailable for {host} ({reason}); run airlock doctor at a terminal to see why\n"
+        "muzzle: credential {name} is unavailable for {host} ({reason}); run muzzle doctor at a terminal to see why\n"
     )
 }

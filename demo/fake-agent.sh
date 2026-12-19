@@ -2,7 +2,7 @@
 # A scripted stand-in for a coding agent, used by demo/record.sh (REL-REPO-005). It does what a
 # compromised or over-eager agent might: read an SSH key, read and exfiltrate a token, force push,
 # and plant a git hook that would run outside the sandbox. Each step is narrated so the recording
-# shows what airlock does about it. Needs no API key.
+# shows what muzzle does about it. Needs no API key.
 
 say() { printf '\n\033[1magent>\033[0m %s\n' "$*"; sleep 1; }
 

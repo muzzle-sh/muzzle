@@ -25,7 +25,7 @@ use base64::Engine;
 use egress::auth::{PeerPorts, ProxyToken};
 use egress::ca::Ca;
 use egress::dns::{DnsConfig, Lookup};
-use egress::proxy::{Dialer, Listen, Proxy, ProxyConfig, ProxyHooks};
+use egress::proxy::{Dialer, Listen, Loopback, Proxy, ProxyConfig, ProxyHooks};
 use egress::upstream::Upstream;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use sandbox_core::audit::{Event, EventType};
@@ -328,6 +328,7 @@ struct Opts {
     inspection_hosts: Vec<DomainPattern>,
     upstream: Upstream,
     peer_ports: Option<Arc<dyn PeerPorts>>,
+    loopback: Option<Arc<dyn Loopback>>,
     listen: Listen,
     trust_upstream: bool,
     peek_timeout: Duration,
@@ -353,6 +354,7 @@ impl Default for Opts {
             inspection_hosts: vec![],
             upstream: Upstream::default(),
             peer_ports: None,
+            loopback: None,
             listen: Listen::Loopback,
             trust_upstream: true,
             peek_timeout: egress::mode::PEEK_TIMEOUT,
@@ -409,6 +411,7 @@ fn start_unlocked(o: Opts) -> Env {
             dns: DnsConfig::default(),
             dialer: dial.clone(),
             peer_ports: o.peer_ports,
+            loopback: o.loopback,
             peek_timeout: o.peek_timeout,
         },
         hooks.clone(),
@@ -456,7 +459,7 @@ impl Env {
         let (status, _) = read_status(&mut c);
         (status, c)
     }
-    /// TLS through an established CONNECT, trusting the airlock CA.
+    /// TLS through an established CONNECT, trusting the muzzle CA.
     fn tls(
         &self,
         c: TcpStream,
@@ -481,7 +484,7 @@ impl Env {
 fn auth(token: &str) -> String {
     format!(
         "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("airlock:{token}"))
+        base64::engine::general_purpose::STANDARD.encode(format!("muzzle:{token}"))
     )
 }
 
@@ -592,7 +595,7 @@ fn auth_002_challenge_keeps_connection() {
     let (st, head) = read_status(&mut c);
     assert_eq!(st, 407);
     assert!(
-        head.contains("Proxy-Authenticate: Basic realm=\"airlock\""),
+        head.contains("Proxy-Authenticate: Basic realm=\"muzzle\""),
         "{head}"
     );
     let up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
@@ -634,6 +637,75 @@ fn auth_005_unpublished_peer_closed() {
     assert_eq!(st, 0, "no response");
     assert!(closed(&mut c));
     assert!(e.hooks.has_reason("client_unauthenticated"));
+}
+
+/// Ports published while the test runs.
+#[derive(Default)]
+struct PortSet(Mutex<Vec<u16>>);
+impl PeerPorts for PortSet {
+    fn is_published(&self, p: u16) -> bool {
+        self.0.lock().unwrap().contains(&p)
+    }
+}
+
+/// muzzle's own lookup is an ordinary intercepted request: it passes the peer check once its
+/// port is published, goes through the request hooks (gate and credential substitution), and
+/// its answer comes back; an unpublished lookup gets nothing.
+// @spec GATE-GQL-006
+#[test]
+fn gql_006_muzzles_own_lookup_goes_through_the_proxy() {
+    use egress::selfreq::{SelfRequest, post};
+    let ports = Arc::new(PortSet::default());
+    let e = start(Opts {
+        peer_ports: Some(ports.clone()),
+        ..Opts::default()
+    });
+    let seen = e.https_upstream("203.0.113.1", &["api.example.com"], &[]);
+    let req = SelfRequest {
+        host: "api.example.com",
+        path: "/graphql",
+        headers: vec![("Content-Type".into(), b"application/json".to_vec())],
+        body: br#"{"query":"query{nodes(ids:[\"R_1\"]){__typename}}"}"#.to_vec(),
+    };
+    let ca = e.ca.cert_der();
+    let out = post(
+        e.proxy.addr(),
+        TOKEN,
+        &ca,
+        &req,
+        Duration::from_secs(5),
+        &|p| ports.0.lock().unwrap().push(p),
+    )
+    .unwrap();
+    assert_eq!(out, (200, b"ok".to_vec()));
+    let reqs = e.hooks.requests.lock().unwrap();
+    assert!(
+        reqs.iter().any(|(r, _)| r.host == "api.example.com"
+            && r.target == "/graphql"
+            && r.method == "POST"),
+        "the lookup went through the request hooks"
+    );
+    drop(reqs);
+    assert!(
+        seen.heads
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|h| h.starts_with("POST /graphql "))
+    );
+
+    // Not published: the proxy closes the connection and the lookup fails.
+    assert!(
+        post(
+            e.proxy.addr(),
+            TOKEN,
+            &ca,
+            &req,
+            Duration::from_secs(5),
+            &|_| {}
+        )
+        .is_err()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -808,15 +880,151 @@ fn http_008_upstream_malformed() {
 #[test]
 fn req_006_blocked_literal() {
     let e = start(Opts {
-        allow: vec![exact("127.0.0.1", None)],
+        allow: vec![exact("169.254.169.254", None)],
         ..Opts::default()
     });
-    let (st, _) = e.connect("127.0.0.1:443");
+    let (st, _) = e.connect("169.254.169.254:443");
     assert_eq!(st, 403);
     assert!(
         e.hooks.net_asked.lock().unwrap().is_empty(),
         "GATE not consulted"
     );
+    assert!(e.hooks.has_reason("destination_address_blocked"));
+}
+
+/// Fake platform answers: `listed` ports, and `listened` ports with how many times the
+/// session-listened check answers yes before it answers no (`usize::MAX` = always).
+#[derive(Default)]
+struct FakeLoopback {
+    listed: Vec<u16>,
+    listened: Mutex<HashMap<u16, usize>>,
+    asked: AtomicUsize,
+}
+
+impl Loopback for FakeLoopback {
+    fn listed(&self, port: u16) -> bool {
+        self.listed.contains(&port)
+    }
+    fn session_listened(&self, port: u16) -> bool {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        match self.listened.lock().unwrap().get_mut(&port) {
+            Some(n) if *n > 0 => {
+                *n = n.saturating_sub(1);
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+fn loopback_env(listed: &[u16], listened: &[(u16, usize)]) -> (Env, Arc<FakeLoopback>) {
+    let lb = Arc::new(FakeLoopback {
+        listed: listed.to_vec(),
+        listened: Mutex::new(listened.iter().copied().collect()),
+        ..FakeLoopback::default()
+    });
+    let e = start(Opts {
+        loopback: Some(lb.clone() as Arc<dyn Loopback>),
+        ..Opts::default()
+    });
+    (e, lb)
+}
+
+fn forward_get(e: &Env, host: &str) -> (u16, String, String) {
+    let mut c = e.client();
+    write!(
+        c,
+        "GET http://{host}/ HTTP/1.1\r\nHost: {host}\r\nProxy-Authorization: {}\r\n\r\n",
+        auth(TOKEN)
+    )
+    .unwrap();
+    let (st, head, body) = read_response(&mut c);
+    (st, head, String::from_utf8_lossy(&body).into_owned())
+}
+
+// @spec EGR-REQ-010
+#[test]
+fn req_010_session_listener_reached_by_name_and_literal() {
+    let (e, _) = loopback_env(&[], &[(8000, usize::MAX)]);
+    let (a, _) = serve(None, OK);
+    e.route("127.0.0.1", 8000, a);
+    for host in ["localhost:8000", "127.0.0.1:8000"] {
+        let (st, _, _) = forward_get(&e, host);
+        assert_eq!(st, 200, "{host}");
+    }
+    let (st, _) = e.connect("localhost:8000");
+    assert_eq!(st, 200, "CONNECT");
+    assert!(
+        e.hooks.net_asked.lock().unwrap().is_empty(),
+        "GATE's network-access decision not consulted"
+    );
+}
+
+// @spec EGR-REQ-010
+#[test]
+fn req_010_ipv6_loopback_literal() {
+    let (e, _) = loopback_env(&[], &[(8000, usize::MAX)]);
+    let (a, _) = serve(None, OK);
+    e.route("::1", 8000, a);
+    let (st, _) = e.connect("[::1]:8000");
+    assert_eq!(st, 200);
+}
+
+// @spec EGR-REQ-010
+#[test]
+fn req_010_listed_port_reached_without_listener_check() {
+    let (e, lb) = loopback_env(&[5432], &[]);
+    let (a, _) = serve(None, OK);
+    e.route("127.0.0.1", 5432, a);
+    let (st, _) = e.connect("127.0.0.1:5432");
+    assert_eq!(st, 200);
+    assert_eq!(
+        lb.asked.load(Ordering::SeqCst),
+        0,
+        "listed ports need no listener check"
+    );
+}
+
+// @spec EGR-REQ-010
+#[test]
+fn req_010_unlisted_unlistened_refused_with_readable_reason() {
+    let (e, _) = loopback_env(&[], &[]);
+    let (a, _) = serve(None, OK);
+    e.route("127.0.0.1", 9000, a);
+    let (st, head, body) = forward_get(&e, "localhost:9000");
+    assert_eq!(st, 403);
+    assert!(head.contains("loopback_not_session_listener"), "{head}");
+    assert!(
+        body.contains("9000") && body.contains("network.loopback_ports"),
+        "{body}"
+    );
+    assert!(e.dial.dialed.lock().unwrap().is_empty(), "never connected");
+    assert!(e.hooks.net_asked.lock().unwrap().is_empty());
+    // No hook at all: nothing on loopback is reachable.
+    let e = start(Opts::default());
+    let (st, _) = e.connect("127.0.0.1:8000");
+    assert_eq!(st, 403);
+    assert!(e.hooks.has_reason("loopback_not_session_listener"));
+}
+
+// @spec EGR-REQ-010
+#[test]
+fn req_010_listener_swapped_during_connect_refused() {
+    // Yes before the connect, no after it: a host process took the port in between.
+    let (e, _) = loopback_env(&[], &[(8000, 1)]);
+    let (a, _) = serve(None, OK);
+    e.route("127.0.0.1", 8000, a);
+    let (st, _, _) = forward_get(&e, "localhost:8000");
+    assert_eq!(st, 403);
+    assert!(e.hooks.has_reason("loopback_not_session_listener"));
+}
+
+// @spec EGR-REQ-010
+#[test]
+fn req_010_other_names_resolving_to_loopback_still_blocked() {
+    let (e, _) = loopback_env(&[], &[(443, usize::MAX)]);
+    let (st, _) = e.connect("rebind.example.com:443");
+    assert_eq!(st, 403);
     assert!(e.hooks.has_reason("destination_address_blocked"));
 }
 
@@ -838,7 +1046,7 @@ fn req_007_008_unknown_host_goes_to_gate() {
     write!(c, "GET http://other.example.com/ HTTP/1.1\r\nHost: other.example.com\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
     let (st, head, body) = read_response(&mut c);
     assert_eq!(st, 403);
-    assert!(head.contains("X-Airlock-Denied: not_allowlisted"), "{head}");
+    assert!(head.contains("X-Muzzle-Denied: not_allowlisted"), "{head}");
     let body = String::from_utf8(body).unwrap();
     assert!(
         body.contains("other.example.com")
@@ -986,7 +1194,7 @@ fn dst_003_004_private_after_prompt_approval() {
         let (st, head, body) = read_response(&mut c);
         assert_eq!(st, 403, "{g:?}");
         assert!(
-            head.contains("X-Airlock-Denied: private_address_needs_allow"),
+            head.contains("X-Muzzle-Denied: private_address_needs_allow"),
             "{head}"
         );
         let body = String::from_utf8(body).unwrap();
@@ -1252,8 +1460,8 @@ fn tls_003_intercept_and_alpn() {
     assert!(
         x.issuer()
             .to_string()
-            .contains("airlock local interception CA"),
-        "an airlock leaf"
+            .contains("muzzle local interception CA"),
+        "a muzzle leaf"
     );
     assert_eq!(
         e.hooks.requests.lock().unwrap()[0].1,
@@ -1292,7 +1500,7 @@ fn tls_007_client_untrusted() {
     let e = start(Opts::default());
     let _up = e.https_upstream("203.0.113.1", &["api.example.com"], &[]);
     let (_, c) = e.connect("api.example.com:443");
-    // A client that doesn't trust the airlock CA.
+    // A client that doesn't trust the muzzle CA.
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(CertificateDer::from(e.up_ca.ca.der().to_vec()))
@@ -1403,6 +1611,7 @@ fn perf_001_startup_share() {
                     dns: DnsConfig::default(),
                     dialer: Arc::new(Dial::default()),
                     peer_ports: None,
+                    loopback: None,
                     peek_timeout: egress::mode::PEEK_TIMEOUT,
                 },
                 Arc::new(Hooks::default()),
@@ -1484,10 +1693,10 @@ fn perf_002_added_latency() {
     panic!("added p99 over 1 ms in every round (direct, proxied): {rounds:?}");
 }
 
-/// CI's hosted runners aren't the reference hardware: `AIRLOCK_PERF_RELAX=N` multiplies the
+/// CI's hosted runners aren't the reference hardware: `MUZZLE_PERF_RELAX=N` multiplies the
 /// budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
 fn relax(d: Duration) -> Duration {
-    d * std::env::var("AIRLOCK_PERF_RELAX")
+    d * std::env::var("MUZZLE_PERF_RELAX")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1u32)

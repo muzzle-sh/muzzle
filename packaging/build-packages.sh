@@ -40,17 +40,17 @@ main() {
     done
     [ -n "$gen" ] || { echo "neither binary runs here; can't generate completions" >&2; exit 1; }
     comp=$(mktemp -d)
-    "$gen" completions bash >"$comp/airlock.bash"
-    "$gen" completions zsh >"$comp/_airlock"
-    "$gen" completions fish >"$comp/airlock.fish"
+    "$gen" completions bash >"$comp/muzzle.bash"
+    "$gen" completions zsh >"$comp/_muzzle"
+    "$gen" completions fish >"$comp/muzzle.fish"
 
     # nfpm names the architectures like Go (amd64, arm64) and translates them for rpm
     # (x86_64, aarch64).
     for pair in "amd64:$x86" "arm64:$arm"; do
         arch=${pair%%:*} bin=${pair#*:}
         stage=$(mktemp -d)
-        cp "$bin" "$stage/airlock"
-        chmod 755 "$stage/airlock"
+        cp "$bin" "$stage/muzzle"
+        chmod 755 "$stage/muzzle"
         cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD_PARTY_LICENSES.html" "$stage/"
         cp -R "$comp" "$stage/completions"
         # Whatever the umask, installed files are root-owned 0644 (the binary 0755).

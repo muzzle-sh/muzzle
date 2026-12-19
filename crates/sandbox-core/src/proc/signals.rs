@@ -184,11 +184,11 @@ pub enum SignalAction {
     Forward,
     /// Forward to the agent's process group and begin shutdown.
     ForwardAndShutdown,
-    /// Restore the terminal, forward `SIGTSTP` to the group, stop airlock (interactive).
+    /// Restore the terminal, forward `SIGTSTP` to the group, stop muzzle (interactive).
     Suspend,
     /// Re-enter raw mode, reapply the window size, forward `SIGCONT` (interactive).
     Resume,
-    /// Forward and stop airlock alongside (non-interactive `SIGTSTP`).
+    /// Forward and stop muzzle alongside (non-interactive `SIGTSTP`).
     ForwardAndStop,
     /// Propagate the window size to the pty.
     Resize,
@@ -198,7 +198,7 @@ pub enum SignalAction {
     Ignore,
 }
 
-/// The decision table for signals delivered to airlock.
+/// The decision table for signals delivered to muzzle.
 // @spec PROC-SIG-001, PROC-SIG-002, PROC-PTY-007
 pub fn signal_action(sig: libc::c_int, interactive: bool) -> SignalAction {
     match sig {

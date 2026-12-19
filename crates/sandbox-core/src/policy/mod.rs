@@ -108,7 +108,7 @@ pub struct Source {
     pub location: String,
 }
 
-/// A read-only copy of airlock's launching environment, taken once at start-up (CLI-RUN-005).
+/// A read-only copy of muzzle's launching environment, taken once at start-up (CLI-RUN-005).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EnvSnapshot(pub BTreeMap<OsString, OsString>);
 
@@ -250,6 +250,7 @@ pub struct GatingSection {
     pub prompt_timeout: Option<Rule<u32>>,
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
+    pub push_repos: Vec<Rule<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

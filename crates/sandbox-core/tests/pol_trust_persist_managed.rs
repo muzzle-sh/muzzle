@@ -1,4 +1,4 @@
-//! POL-TRUST (project policy trust), POL-PERSIST (writes to `airlock.toml`) and POL-MGD
+//! POL-TRUST (project policy trust), POL-PERSIST (writes to `muzzle.toml`) and POL-MGD
 //! (signed managed policy).
 
 mod common;
@@ -110,18 +110,14 @@ fn one_entry_per_project_replaced_on_approval() {
 fn project_file_must_be_a_regular_file_not_a_symlink() {
     let w = World::new();
     fs::write(w.home.join("elsewhere.toml"), "").unwrap();
-    symlink(
-        w.home.join("elsewhere.toml"),
-        w.project.join("airlock.toml"),
-    )
-    .unwrap();
+    symlink(w.home.join("elsewhere.toml"), w.project.join("muzzle.toml")).unwrap();
     assert_eq!(
         ProjectFile::load(&w.project).unwrap_err().spec,
         "POL-TRUST-002"
     );
 
-    fs::remove_file(w.project.join("airlock.toml")).unwrap();
-    fs::create_dir(w.project.join("airlock.toml")).unwrap();
+    fs::remove_file(w.project.join("muzzle.toml")).unwrap();
+    fs::create_dir(w.project.join("muzzle.toml")).unwrap();
     assert_eq!(
         ProjectFile::load(&w.project).unwrap_err().spec,
         "POL-TRUST-002"
@@ -182,7 +178,7 @@ fn trusted_file_loads_without_prompt() {
 fn new_file_shown_with_effective_grants_and_approved() {
     let w = World::new();
     w.write_project_file(
-        "[filesystem]\nwrite = [\"{project}/out\"]\n[network]\nallow = [\"a.example\"]\n",
+        "[filesystem]\nwrite = [\"{project}/out\"]\n[network]\nallow = [\"a.example\"]\n[gating]\npush_repos = [\"github.com/forks/*\"]\n",
     );
     let f = load(&w).unwrap();
     let s = store(&w);
@@ -204,6 +200,13 @@ fn new_file_shown_with_effective_grants_and_approved() {
     );
     assert!(
         req.effective_grants.iter().any(|g| g.contains("out")),
+        "{:?}",
+        req.effective_grants
+    );
+    assert!(
+        req.effective_grants
+            .iter()
+            .any(|g| g == "push repo github.com/forks/*"),
         "{:?}",
         req.effective_grants
     );
@@ -319,7 +322,7 @@ fn non_interactive_review_aborts_naming_policy_trust() {
     let f = load(&w).unwrap();
     let e = trust_gate(&s, &w.project, Some(&f), false, &mut Silent).unwrap_err();
     assert_eq!(e.spec, "POL-TRUST-008");
-    assert!(e.message.contains("airlock policy trust"), "{e}");
+    assert!(e.message.contains("muzzle policy trust"), "{e}");
 
     s.set(&w.project, b"x").unwrap();
     let e = trust_gate(&s, &w.project, None, false, &mut Silent).unwrap_err();
@@ -464,7 +467,7 @@ impl Persist {
     }
 
     fn file(&self) -> String {
-        fs::read_to_string(self.w.project.join("airlock.toml")).unwrap()
+        fs::read_to_string(self.w.project.join("muzzle.toml")).unwrap()
     }
 }
 
@@ -516,12 +519,12 @@ fn refuses_when_file_changed_since_trusted() {
 #[test]
 fn refuses_when_file_absent_but_entry_exists() {
     let mut p = Persist::new(Some("[network]\nallow = [\"a.example\"]\n"));
-    fs::remove_file(p.w.project.join("airlock.toml")).unwrap();
+    fs::remove_file(p.w.project.join("muzzle.toml")).unwrap();
     assert!(matches!(
         p.add("b.example", None),
         Err(PersistError::Refused(_))
     ));
-    assert!(!p.w.project.join("airlock.toml").exists());
+    assert!(!p.w.project.join("muzzle.toml").exists());
 }
 
 // @spec POL-PERSIST-003
@@ -532,7 +535,7 @@ fn refuses_when_project_directory_replaced() {
     let moved = p.w.home.join("work/moved");
     fs::rename(&p.w.project, &moved).unwrap();
     fs::create_dir(&p.w.project).unwrap();
-    fs::write(p.w.project.join("airlock.toml"), "[network]\nallow = []\n").unwrap();
+    fs::write(p.w.project.join("muzzle.toml"), "[network]\nallow = []\n").unwrap();
     let mut sink = |e: PersistEvent| p.events.push(e);
     let mut writer = PolicyWriter {
         project_root: p.w.project.clone(),
@@ -552,7 +555,7 @@ fn refuses_when_project_directory_replaced() {
 fn written_file_is_0600_and_no_temp_files_remain() {
     let mut p = Persist::new(None);
     p.add("a.example", None).unwrap();
-    assert_eq!(mode(&p.w.project.join("airlock.toml")), 0o600);
+    assert_eq!(mode(&p.w.project.join("muzzle.toml")), 0o600);
     let names: Vec<_> = fs::read_dir(&p.w.project)
         .unwrap()
         .map(|e| e.unwrap().file_name())
@@ -560,17 +563,17 @@ fn written_file_is_0600_and_no_temp_files_remain() {
     assert_eq!(
         names.len(),
         2,
-        "only .git and airlock.toml expected: {names:?}"
+        "only .git and muzzle.toml expected: {names:?}"
     );
 }
 
 // @spec POL-PERSIST-003
 #[test]
-fn refuses_symlinked_airlock_toml_without_following_it() {
+fn refuses_symlinked_muzzle_toml_without_following_it() {
     let mut p = Persist::new(None);
     let outside = p.w.home.join("outside.toml");
     fs::write(&outside, "keep me").unwrap();
-    symlink(&outside, p.w.project.join("airlock.toml")).unwrap();
+    symlink(&outside, p.w.project.join("muzzle.toml")).unwrap();
     // A symlink is not a trusted regular file: refuse, and never write through it.
     assert!(p.add("a.example", None).is_err());
     assert_eq!(fs::read_to_string(&outside).unwrap(), "keep me");
@@ -605,9 +608,16 @@ fn creating_file_records_the_preset_hint() {
     let mut p = Persist::new(None);
     p.add("a.example", Some("claude-code")).unwrap();
     let parsed: toml::Table = p.file().parse().unwrap();
+    let ext: Vec<&str> = parsed["extends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
     assert_eq!(
-        parsed["extends"].as_array().unwrap()[0].as_str(),
-        Some("claude-code")
+        ext,
+        ["claude-code", "registries"],
+        "what the hint applied, in order"
     );
 
     // Editing an existing file doesn't add extends.
@@ -828,7 +838,7 @@ fn entries_are_independent_per_project_and_keyed_canonically() {
 #[test]
 fn fifo_project_file_aborts_without_blocking() {
     let w = World::new();
-    let p = w.project.join("airlock.toml");
+    let p = w.project.join("muzzle.toml");
     let c = std::ffi::CString::new(p.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     let root = w.project.clone();
@@ -870,7 +880,7 @@ fn approved_bytes_are_the_bytes_that_load_even_if_the_file_changes_during_review
     let provider = ProjectFileProvider {
         store: store(&w),
         reviewer: Mutex::new(Box::new(Swapper {
-            path: w.project.join("airlock.toml"),
+            path: w.project.join("muzzle.toml"),
         })),
     };
     let r = Resolver {
@@ -1043,12 +1053,12 @@ fn persist_into_multiline_array_keeps_layout() {
 fn trust_snapshot_equals_written_bytes_and_event_names_entry() {
     let mut p = Persist::new(None);
     p.add("a.example", None).unwrap();
-    let written = fs::read(p.w.project.join("airlock.toml")).unwrap();
+    let written = fs::read(p.w.project.join("muzzle.toml")).unwrap();
     let e = p.store.get(&p.w.project).unwrap().unwrap();
     assert_eq!(e.snapshot, written);
     match &p.events[0] {
         PersistEvent::Written { file, entry, .. } => {
-            assert_eq!(file, &p.w.project.join("airlock.toml"));
+            assert_eq!(file, &p.w.project.join("muzzle.toml"));
             assert!(entry.contains("a.example"), "{entry}");
         }
         other => panic!("{other:?}"),
@@ -1074,7 +1084,7 @@ fn refusal_event_names_file_and_writes_nothing() {
         "trust entry must not change"
     );
     assert!(
-        matches!(&p.events[..], [PersistEvent::RefusedUntrustedChange { file }] if *file == p.w.project.join("airlock.toml"))
+        matches!(&p.events[..], [PersistEvent::RefusedUntrustedChange { file }] if *file == p.w.project.join("muzzle.toml"))
     );
 }
 
@@ -1093,7 +1103,7 @@ fn write_new_follows_the_same_procedure() {
     };
     writer.write_new("extends = [\"rust\"]\n").unwrap();
     assert_eq!(p.file(), "extends = [\"rust\"]\n");
-    assert_eq!(mode(&p.w.project.join("airlock.toml")), 0o600);
+    assert_eq!(mode(&p.w.project.join("muzzle.toml")), 0o600);
     assert!(p.store.get(&p.w.project).unwrap().is_some());
 }
 
@@ -1398,7 +1408,7 @@ fn linked_worktree(w: &World, name: &str) -> PathBuf {
 }
 
 fn file_at(root: &Path, toml: &str) -> ProjectFile {
-    fs::write(root.join("airlock.toml"), toml).unwrap();
+    fs::write(root.join("muzzle.toml"), toml).unwrap();
     ProjectFile::load(root).unwrap().unwrap()
 }
 
@@ -1523,8 +1533,35 @@ fn trust_013_pinned_hash() {
     store(&w).set(&w.project, b"version = 1\n").unwrap();
     assert!(pinned(&w, [0u8; 32]).is_err());
 
-    // No airlock.toml: aborts.
-    fs::remove_file(w.project.join("airlock.toml")).unwrap();
+    // No muzzle.toml: aborts.
+    fs::remove_file(w.project.join("muzzle.toml")).unwrap();
     let e = pinned(&w, sha(body.as_bytes())).unwrap_err();
     assert_eq!(e.spec, "POL-TRUST-013");
+}
+
+// @spec POL-LEG-002
+#[test]
+fn leg_002_legacy_project_file_refused() {
+    let w = World::new();
+    fs::write(
+        w.project.join("airlock.toml"),
+        "[network]\nallow = [\"a.example\"]\n",
+    )
+    .unwrap();
+    let resolve = |w: &World| {
+        Resolver {
+            providers: vec![Box::new(BuiltinProvider), project_provider(w, true)],
+        }
+        .resolve(&w.ctx(), &mut sandbox_core::policy::resolve::NoHooks)
+    };
+    let e = resolve(&w).unwrap_err();
+    assert_eq!(e.spec, "POL-LEG-002");
+    assert!(
+        e.message.contains("airlock.toml") && e.message.contains("muzzle.toml"),
+        "{}",
+        e.message
+    );
+    // Renamed: loads (muzzle.toml wins; airlock.toml is ignored).
+    w.write_project_file("[network]\nallow = [\"a.example\"]\n");
+    resolve(&w).unwrap();
 }

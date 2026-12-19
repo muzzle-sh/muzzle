@@ -1,11 +1,11 @@
 #!/bin/sh
-# airlock installer: curl -fsSL https://github.com/airlock-sh/airlock/releases/latest/download/install.sh | sh
+# muzzle installer: curl -fsSL https://github.com/muzzle-sh/muzzle/releases/latest/download/install.sh | sh
 #
 # Every statement lives in a function called on the last line, so a truncated download runs
 # nothing (REL-INST-003). The archive is verified before any binary is written (REL-INST-004):
 # SHA256SUMS.minisig against the key below with minisign, or else OpenSSL >= 3.0, and then
 # the archive's SHA-256. On macOS without either, the unpacked binary must pass codesign
-# (pinned to the airlock-sh Team ID) and Gatekeeper (REL-INST-007).
+# (pinned to the muzzle-sh Team ID) and Gatekeeper (REL-INST-007).
 #
 # Options: --prefix DIR (default ~/.local/bin), --version vX.Y.Z (default latest),
 #          --insecure-skip-signature (still checks SHA-256).
@@ -13,13 +13,13 @@
 set -eu
 
 # The release public key (minisign). Also published in README.md and SECURITY.md.
-AIRLOCK_PUBKEY="RWQPK9JExNrr0XsBYeGQqKxCU9Xaeo9lfepqIqFWG8vg47Stpfw5Pi0/"
-# The airlock-sh Apple Developer Team ID that signs the macOS binary.
-AIRLOCK_TEAM_ID="87XR536Q2X"
-AIRLOCK_REPO="https://github.com/airlock-sh/airlock"
+MUZZLE_PUBKEY="RWQPK9JExNrr0XsBYeGQqKxCU9Xaeo9lfepqIqFWG8vg47Stpfw5Pi0/"
+# The muzzle-sh Apple Developer Team ID that signs the macOS binary.
+MUZZLE_TEAM_ID="87XR536Q2X"
+MUZZLE_REPO="https://github.com/muzzle-sh/muzzle"
 
 say() {
-    printf 'airlock-install: %s\n' "$*" >&2
+    printf 'muzzle-install: %s\n' "$*" >&2
 }
 
 die() {
@@ -88,7 +88,7 @@ verify_openssl() {
     sig=$2
     w="$tmp/v"
     mkdir "$w"
-    b64d "$AIRLOCK_PUBKEY" >"$w/pk"
+    b64d "$MUZZLE_PUBKEY" >"$w/pk"
     [ "$(head -c 2 "$w/pk")" = "Ed" ] || return 1
     sigline=$(sed -n '2p' "$sig")
     trusted=$(sed -n '3p' "$sig")
@@ -142,12 +142,12 @@ main() {
     done
     detect_target
     if [ -n "$version" ]; then
-        base="$AIRLOCK_REPO/releases/download/$version"
+        base="$MUZZLE_REPO/releases/download/$version"
     else
-        base="$AIRLOCK_REPO/releases/latest/download"
+        base="$MUZZLE_REPO/releases/latest/download"
     fi
-    archive="airlock-$target.tar.gz"
-    tmp=$(mktemp -d "${TMPDIR:-/tmp}/airlock-install.XXXXXX")
+    archive="muzzle-$target.tar.gz"
+    tmp=$(mktemp -d "${TMPDIR:-/tmp}/muzzle-install.XXXXXX")
     trap 'rm -rf "$tmp"' EXIT INT TERM
     fetch "$base/$archive" "$tmp/$archive"
     fetch "$base/SHA256SUMS" "$tmp/SHA256SUMS"
@@ -158,11 +158,11 @@ main() {
     if [ "$skip_sig" = 1 ]; then
         say "WARNING: --insecure-skip-signature: the release signature is not checked, only SHA-256."
     elif command -v minisign >/dev/null 2>&1; then
-        minisign -Vm "$tmp/SHA256SUMS" -P "$AIRLOCK_PUBKEY" -x "$tmp/SHA256SUMS.minisig" >/dev/null \
-            || die "signature verification failed: SHA256SUMS is not signed by the airlock release key"
+        minisign -Vm "$tmp/SHA256SUMS" -P "$MUZZLE_PUBKEY" -x "$tmp/SHA256SUMS.minisig" >/dev/null \
+            || die "signature verification failed: SHA256SUMS is not signed by the muzzle release key"
     elif openssl_usable; then
         verify_openssl "$tmp/SHA256SUMS" "$tmp/SHA256SUMS.minisig" \
-            || die "signature verification failed: SHA256SUMS is not signed by the airlock release key"
+            || die "signature verification failed: SHA256SUMS is not signed by the muzzle release key"
     elif [ "$os" = Darwin ]; then
         mac_fallback=1
     else
@@ -178,29 +178,29 @@ main() {
     # 3. Unpack privately; on the macOS fallback, check the signature and notarization.
     mkdir "$tmp/x"
     tar -xzf "$tmp/$archive" -C "$tmp/x" || die "can't unpack $archive"
-    [ -f "$tmp/x/airlock" ] || die "$archive has no airlock binary"
+    [ -f "$tmp/x/muzzle" ] || die "$archive has no muzzle binary"
     if [ "$mac_fallback" = 1 ]; then
         codesign --verify --strict \
-            -R="anchor apple generic and certificate leaf[subject.OU] = \"$AIRLOCK_TEAM_ID\"" \
-            "$tmp/x/airlock" || die "the binary is not signed by the airlock-sh Developer ID"
+            -R="anchor apple generic and certificate leaf[subject.OU] = \"$MUZZLE_TEAM_ID\"" \
+            "$tmp/x/muzzle" || die "the binary is not signed by the muzzle-sh Developer ID"
         # `--type execute` judges app bundles only; a notarized command-line binary is accepted
         # under the primary-signature context.
-        spctl --assess --type open --context context:primary-signature "$tmp/x/airlock" \
+        spctl --assess --type open --context context:primary-signature "$tmp/x/muzzle" \
             || die "Gatekeeper rejects the binary (not notarized)"
     fi
 
     # 4. Install, never with sudo.
     mkdir -p "$prefix" || die "can't create $prefix"
-    cp "$tmp/x/airlock" "$prefix/.airlock.new"
-    chmod 755 "$prefix/.airlock.new"
-    mv -f "$prefix/.airlock.new" "$prefix/airlock"
+    cp "$tmp/x/muzzle" "$prefix/.muzzle.new"
+    chmod 755 "$prefix/.muzzle.new"
+    mv -f "$prefix/.muzzle.new" "$prefix/muzzle"
     for f in LICENSE NOTICE THIRD_PARTY_LICENSES.html; do
         if [ -f "$tmp/x/$f" ]; then
-            mkdir -p "$prefix/../share/airlock"
-            cp "$tmp/x/$f" "$prefix/../share/airlock/$f"
+            mkdir -p "$prefix/../share/muzzle"
+            cp "$tmp/x/$f" "$prefix/../share/muzzle/$f"
         fi
     done
-    say "installed $prefix/airlock"
+    say "installed $prefix/muzzle"
     case ":$PATH:" in
         *":$prefix:"*) ;;
         *) say "$prefix is not on your PATH; add it, for example: export PATH=\"$prefix:\$PATH\"" ;;

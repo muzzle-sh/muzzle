@@ -1,4 +1,4 @@
-//! `make bench` per-request latency (REL-BENCH-002): the added latency of airlock's proxy for
+//! `make bench` per-request latency (REL-BENCH-002): the added latency of muzzle's proxy for
 //! one keep-alive HTTPS request, against a local TLS fixture server.
 //!
 //! The proxy, its CA, CRED's substitution and response scrubber are the real code; only name
@@ -360,6 +360,7 @@ fn main() {
             dns: DnsConfig::default(),
             dialer: Arc::new(Dial(fx)),
             peer_ports: None,
+            loopback: None,
             peek_timeout: egress::mode::PEEK_TIMEOUT,
         },
         Arc::new(Hooks { broker }),
@@ -375,7 +376,7 @@ fn main() {
     // Through the proxy: CONNECT, then TLS with what the agent would trust.
     let mut io = TcpStream::connect(proxy.addr()).unwrap();
     io.set_nodelay(true).unwrap();
-    let auth = base64::engine::general_purpose::STANDARD.encode(format!("airlock:{TOKEN}"));
+    let auth = base64::engine::general_purpose::STANDARD.encode(format!("muzzle:{TOKEN}"));
     write!(
         io,
         "CONNECT {HOST}:443 HTTP/1.1\r\nHost: {HOST}:443\r\nProxy-Authorization: Basic {auth}\r\n\r\n"

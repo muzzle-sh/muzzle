@@ -239,16 +239,16 @@ fn auth_001_token() {
 fn auth_002_003_check() {
     let t = ProxyToken::from_value("abc123");
     assert_eq!(t.check(None), AuthResult::Missing);
-    assert_eq!(t.check(Some(&basic("airlock", "abc123"))), AuthResult::Ok);
+    assert_eq!(t.check(Some(&basic("muzzle", "abc123"))), AuthResult::Ok);
     assert_eq!(
-        t.check(Some(b"basic YWlybG9jazphYmMxMjM=")),
+        t.check(Some(b"basic bXV6emxlOmFiYzEyMw==")),
         AuthResult::Ok,
         "scheme is case-insensitive"
     );
     for bad in [
-        basic("airlock", "abc124"),
+        basic("muzzle", "abc124"),
         basic("other", "abc123"),
-        basic("airlock", "abc1234"),
+        basic("muzzle", "abc1234"),
         b"Bearer abc123".to_vec(),
         b"Basic !!!".to_vec(),
         b"".to_vec(),
@@ -1201,8 +1201,9 @@ fn env_001_003_proxy_vars() {
         Path::new("/c/trust"),
         &env(&[("HTTPS_PROXY", "http://corp:1")]),
         &[],
+        false,
     ));
-    let url = "http://airlock:tok@127.0.0.1:41000";
+    let url = "http://muzzle:tok@127.0.0.1:41000";
     for k in [
         "HTTP_PROXY",
         "HTTPS_PROXY",
@@ -1225,6 +1226,22 @@ fn env_001_003_proxy_vars() {
     assert_eq!(m["NODE_USE_ENV_PROXY"].as_deref(), Some("1"));
 }
 
+// @spec EGR-ENV-002, EGR-ENV-003
+#[test]
+fn env_002_loopback_via_proxy_empties_no_proxy() {
+    let m = as_map(egress::env::agent_env(
+        "tok",
+        41000,
+        Path::new("/c/trust"),
+        &env(&[("NO_PROXY", "localhost,.corp")]),
+        &[],
+        true,
+    ));
+    for k in ["NO_PROXY", "no_proxy", "npm_config_noproxy"] {
+        assert_eq!(m[k].as_deref(), Some(""), "{k}");
+    }
+}
+
 // @spec EGR-ENV-004
 #[test]
 fn env_004_trust_vars() {
@@ -1234,6 +1251,7 @@ fn env_004_trust_vars() {
         Path::new("/c/trust"),
         &env(&[("SSL_CERT_DIR", "/x")]),
         &[],
+        false,
     ));
     for k in [
         "SSL_CERT_FILE",
@@ -1276,6 +1294,7 @@ fn env_005_git_config() {
         Path::new("/t"),
         &inherited,
         &extra,
+        false,
     ));
     assert_eq!(m["GIT_CONFIG_COUNT"].as_deref(), Some("4"));
     assert!(
@@ -1285,7 +1304,7 @@ fn env_005_git_config() {
     assert_eq!(m["GIT_CONFIG_KEY_2"].as_deref(), Some("http.proxy"));
     assert_eq!(
         m["GIT_CONFIG_VALUE_2"].as_deref(),
-        Some("http://airlock:tok@127.0.0.1:41000")
+        Some("http://muzzle:tok@127.0.0.1:41000")
     );
     assert_eq!(
         m["GIT_CONFIG_KEY_3"].as_deref(),
@@ -1298,6 +1317,7 @@ fn env_005_git_config() {
         Path::new("/t"),
         &env(&[]),
         &[],
+        false,
     ));
     assert_eq!(
         (
@@ -1428,7 +1448,7 @@ fn push_body(caps: &str) -> Vec<u8> {
 #[test]
 fn git_004_refused_push_speaks_git() {
     use egress::git::push_rejection;
-    let text = "airlock: POST github.com/o/r.git/git-receive-pack needs approval under gate rule git-push-protected\nset its action to \"allow\" in your user config\n";
+    let text = "muzzle: POST github.com/o/r.git/git-receive-pack needs approval under gate rule git-push-protected\nset its action to \"allow\" in your user config\n";
     // Not a push: no rewrite.
     assert!(
         push_rejection(
@@ -1470,7 +1490,7 @@ fn git_004_refused_push_speaks_git() {
         .map(|x| String::from_utf8_lossy(&x[1..]).into_owned())
         .collect();
     assert_eq!(band2.len(), 2);
-    assert!(band2[0].starts_with("airlock: POST github.com") && band2[0].ends_with('\n'));
+    assert!(band2[0].starts_with("muzzle: POST github.com") && band2[0].ends_with('\n'));
     let band1: Vec<u8> = p
         .iter()
         .flatten()
@@ -1486,8 +1506,8 @@ fn git_004_refused_push_speaks_git() {
         report,
         [
             "unpack ok\n",
-            "ng refs/heads/main airlock: denied (denied_noninteractive)\n",
-            "ng refs/tags/v1 airlock: denied (denied_noninteractive)\n"
+            "ng refs/heads/main muzzle: denied (denied_noninteractive)\n",
+            "ng refs/tags/v1 muzzle: denied (denied_noninteractive)\n"
         ]
     );
 
@@ -1508,8 +1528,8 @@ fn git_004_refused_push_speaks_git() {
         report,
         [
             Some("unpack ok\n".into()),
-            Some("ng refs/heads/main airlock: denied (r)\n".into()),
-            Some("ng refs/tags/v1 airlock: denied (r)\n".into()),
+            Some("ng refs/heads/main muzzle: denied (r)\n".into()),
+            Some("ng refs/tags/v1 muzzle: denied (r)\n".into()),
             None
         ]
     );

@@ -1,4 +1,4 @@
-//! Persisting policy writes to `airlock.toml` (POL-PERSIST).
+//! Persisting policy writes to `muzzle.toml` (POL-PERSIST).
 
 use std::ffi::CString;
 use std::io::Write;
@@ -45,7 +45,7 @@ impl From<std::io::Error> for PersistError {
     }
 }
 
-/// The writer for `airlock.toml`.
+/// The writer for `muzzle.toml`.
 pub struct PolicyWriter<'a> {
     pub project_root: PathBuf,
     /// Device and inode of `{project}` at session start.
@@ -119,7 +119,7 @@ fn add_allow(original: &str, host: &str) -> Result<Option<String>, PersistError>
     let crlf = original.contains("\r\n") && !original.replace("\r\n", "").contains('\n');
     let mut doc: DocumentMut = original
         .parse()
-        .map_err(|e| invalid(format!("airlock.toml is not valid TOML: {e}")))?;
+        .map_err(|e| invalid(format!("muzzle.toml is not valid TOML: {e}")))?;
     let changed = match doc.get_mut("network") {
         None => {
             let nl = if crlf { "\r\n" } else { "\n" };
@@ -172,7 +172,7 @@ fn add_allow(original: &str, host: &str) -> Result<Option<String>, PersistError>
 
 impl PolicyWriter<'_> {
     fn file(&self) -> PathBuf {
-        self.project_root.join("airlock.toml")
+        self.project_root.join("muzzle.toml")
     }
 
     /// POL-PERSIST-001/002: the current file (if any), when it may be written.
@@ -207,7 +207,7 @@ impl PolicyWriter<'_> {
         let content = match current {
             Some(bytes) => {
                 let text = String::from_utf8(bytes)
-                    .map_err(|_| invalid("airlock.toml is not valid UTF-8"))?;
+                    .map_err(|_| invalid("muzzle.toml is not valid UTF-8"))?;
                 match add_allow(&text, host)? {
                     Some(t) => t,
                     None => return Ok(()),
@@ -216,7 +216,11 @@ impl PolicyWriter<'_> {
             None => {
                 let mut t = String::new();
                 if let Some(h) = &self.preset_hint {
-                    t.push_str(&format!("extends = [{}]\n\n", Value::from(h.as_str())));
+                    let list: Vec<String> = super::builtin::hint_presets(h)
+                        .into_iter()
+                        .map(|p| Value::from(p).to_string())
+                        .collect();
+                    t.push_str(&format!("extends = [{}]\n\n", list.join(", ")));
                 }
                 t.push_str(&format!("[network]\nallow = [{}]\n", Value::from(host)));
                 t
@@ -225,11 +229,11 @@ impl PolicyWriter<'_> {
         self.commit(content.as_bytes(), host)
     }
 
-    /// Write a whole new file (`airlock init`).
+    /// Write a whole new file (`muzzle init`).
     // @spec POL-PERSIST-003
     pub fn write_new(&mut self, content: &str) -> Result<(), PersistError> {
         self.verified_current()?;
-        self.commit(content.as_bytes(), "airlock.toml")
+        self.commit(content.as_bytes(), "muzzle.toml")
     }
 
     /// POL-PERSIST-003 and POL-PERSIST-005.
@@ -277,13 +281,13 @@ fn open_dir(path: &Path) -> std::io::Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-/// Temp file (exclusive, no-follow, 0600) in `dir`, fsync, rename over `airlock.toml`, fsync dir.
+/// Temp file (exclusive, no-follow, 0600) in `dir`, fsync, rename over `muzzle.toml`, fsync dir.
 fn write_atomic_at(dir: &OwnedFd, bytes: &[u8]) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let mut rnd = [0u8; 8];
     getrandom::fill(&mut rnd).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let tmp = CString::new(format!(".airlock.toml.{}", hex::encode(rnd))).unwrap();
-    let target = CString::new("airlock.toml").unwrap();
+    let tmp = CString::new(format!(".muzzle.toml.{}", hex::encode(rnd))).unwrap();
+    let target = CString::new("muzzle.toml").unwrap();
     // SAFETY: valid dirfd and names.
     let fd = cvt(unsafe {
         libc::openat(

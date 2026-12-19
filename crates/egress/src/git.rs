@@ -70,7 +70,7 @@ impl VersionCheck {
         let out = (self.run)()?;
         match version_ok(&out) {
             Some(false) => Some(format!(
-                "airlock: {} is older than 2.31, so SSH remotes (git@host:…) won't be rewritten to HTTPS through airlock's proxy; use HTTPS remote URLs",
+                "muzzle: {} is older than 2.31, so SSH remotes (git@host:…) won't be rewritten to HTTPS through muzzle's proxy; use HTTPS remote URLs",
                 out.trim()
             )),
             _ => None,
@@ -117,7 +117,7 @@ pub fn conflicts(file: &Path, text: &str, allowed_hosts: &[String]) -> Vec<Strin
             .find(|h| from == format!("https://{h}") || from.starts_with(&format!("https://{h}/")))
         {
             out.push(format!(
-                "airlock: {}: url.\"{base}\".{name} rewrites https://{h}/ to SSH, which can't go through airlock's proxy; git to {h} will fail inside the sandbox",
+                "muzzle: {}: url.\"{base}\".{name} rewrites https://{h}/ to SSH, which can't go through muzzle's proxy; git to {h} will fail inside the sandbox",
                 file.display()
             ));
         }
@@ -177,9 +177,7 @@ pub fn push_rejection(
     }
     let mut report = pkt(b"unpack ok\n");
     for r in &refs {
-        report.extend(pkt(
-            format!("ng {r} airlock: denied ({reason})\n").as_bytes()
-        ));
+        report.extend(pkt(format!("ng {r} muzzle: denied ({reason})\n").as_bytes()));
     }
     report.extend_from_slice(b"0000");
     let sideband = caps

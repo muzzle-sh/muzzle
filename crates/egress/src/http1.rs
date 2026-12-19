@@ -610,7 +610,7 @@ pub fn check_h2_request(
     Ok(())
 }
 
-/// The HTTP/2 client settings airlock sends upstream.
+/// The HTTP/2 client settings muzzle sends upstream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct H2Settings {
     pub enable_push: bool,

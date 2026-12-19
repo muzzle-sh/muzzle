@@ -10,7 +10,7 @@ Policy is the only input that says what a session may do. Every other component 
 - how layers combine (resolution),
 - the file syntax framework and validation,
 - the trust model for policy files,
-- the integrity of airlock's own configuration,
+- the integrity of muzzle's own configuration,
 - the `PolicyProvider` extension seam.
 
 It does **not** own the meaning of each section. `[filesystem]` and `[network]` are interpreted by the sandbox and egress LLDs, `[[credentials]]` by CRED, and `[[gate]]` by GATE. POL parses them, validates their shape, merges them, applies the trust restrictions, and records where every rule came from.
@@ -19,7 +19,7 @@ Guiding principles:
 
 1. **Fail closed.** Any error in reading, parsing, validating, verifying or trusting a policy is fatal to session start. There is no partial policy and no best-effort layer skipping.
 2. **Same syntax, same meaning on both OSes.** A rule either means the same thing on macOS and Linux, or it is rejected on both.
-3. **The project file is untrusted input.** A project's `airlock.toml` arrives with whatever repo was cloned. The agent can also write it, because it sits in the writable project directory. It must be reviewed before use, and even after review it is barred from the dangerous grants.
+3. **The project file is untrusted input.** A project's `muzzle.toml` arrives with whatever repo was cloned. The agent can also write it, because it sits in the writable project directory. It must be reviewed before use, and even after review it is barred from the dangerous grants.
 4. **No ambient authority over policy.** Where policy lives is not decided by anything the agent can influence: environment variables, symlinks, or files in writable trees.
 5. **Pure after load.** Loading touches the filesystem (reading files, canonicalizing paths). Everything after load is a pure function from layers to a `ResolvedPolicy`, which makes it testable and explainable.
 6. **Startup budget.** POL's share of the < 1.5 ms startup is **≤ 200 µs** for a typical policy (built-ins, one preset, user config, project file). No network I/O and no subprocesses.
@@ -34,7 +34,7 @@ A session's policy is the merge of ordered **layers**, each produced by a `Polic
 | 1 | Presets | `BuiltinProvider` | compiled-in named presets referenced via `extends` (from any layer) or the CLI's preset hint | trusted |
 | 2 | Managed | `SignedFileProvider` (opt-in) | signed policy bundle configured in user config | trusted (signature-verified) |
 | 3 | User | `UserFileProvider` | `<config dir>/config.toml` | trusted |
-| 4 | Project | `ProjectFileProvider` | `airlock.toml` at the project root | **untrusted until reviewed, and always restricted** |
+| 4 | Project | `ProjectFileProvider` | `muzzle.toml` at the project root | **untrusted until reviewed, and always restricted** |
 
 Runtime flags such as `--non-interactive` and `--unsafe-no-kernel-sandbox` are **not policy**. They are session options owned by the CLI LLD and never appear in a `ResolvedPolicy`.
 
@@ -55,39 +55,39 @@ pub trait PolicyProvider: Send + Sync {
   - the project root,
   - the resolved home, config and state dirs (see *Resolved locations*),
   - the platform,
-  - an optional **preset hint**. When no project `airlock.toml` exists, the CLI may pass a preset detected from the wrapped command (e.g. `claude` → `claude-code`). It is applied as an implicit `extends` of the built-in layer.
+  - an optional **preset hint**. When no project `muzzle.toml` exists, the CLI may pass a preset detected from the wrapped command (e.g. `claude` → `claude-code`). It is applied as an implicit `extends` of the built-in layer.
 - `PolicyLayer` is the parsed, shape-valid, token-expanded content of one source. It carries provenance: the provider id, the source path or URI, and `line:col` for each rule.
 - The resolver takes an ordered `Vec<Box<dyn PolicyProvider>>`. The CLI builds the default list, and an enterprise build supplies a different list. Core resolution code is untouched. That is the whole extension seam.
 - Providers may not do blocking network I/O during `load` (startup budget). A remote provider serves from a local cache that it refreshes out of band.
 
 ### Resolved locations
 
-airlock's own directories are resolved before any policy is loaded, without trusting the agent-influenced environment:
+muzzle's own directories are resolved before any policy is loaded, without trusting the agent-influenced environment:
 
 - **Home** comes from the password database (`getpwuid(getuid())`), never from `$HOME`.
-- **Config dir** is `$XDG_CONFIG_HOME/airlock`, or `<home>/.config/airlock` by default. **State dir** is `$XDG_STATE_HOME/airlock`, or `<home>/.local/state/airlock`. **Cache dir** is `$XDG_CACHE_HOME/airlock`, or `<home>/.cache/airlock`; it holds only the public trust files the agent must read (EGR). These rules apply on both OSes. An `XDG_*` value is honored only if it is absolute. The resulting paths are normalized lexically (repeated `/`, `.` components, trailing `/`), so a value such as `"$TMPDIR/x"` with macOS's trailing-slash `$TMPDIR` still yields valid policy paths.
+- **Config dir** is `$XDG_CONFIG_HOME/muzzle`, or `<home>/.config/muzzle` by default. **State dir** is `$XDG_STATE_HOME/muzzle`, or `<home>/.local/state/muzzle`. **Cache dir** is `$XDG_CACHE_HOME/muzzle`, or `<home>/.cache/muzzle`; it holds only the public trust files the agent must read (EGR). These rules apply on both OSes. An `XDG_*` value is honored only if it is absolute. The resulting paths are normalized lexically (repeated `/`, `.` components, trailing `/`), so a value such as `"$TMPDIR/x"` with macOS's trailing-slash `$TMPDIR` still yields valid policy paths.
 - After resolution, all three dirs are canonicalized. Resolution **fails** if any of them lies inside `{project}`, `{tmp}`, or any path the resolved policy grants for writing.
-- The protected and persistence sets (below) are built from these **resolved** dirs, not from literal `~/.config/airlock`.
+- The protected and persistence sets (below) are built from these **resolved** dirs, not from literal `~/.config/muzzle`.
 
-### Integrity of airlock's own files
+### Integrity of muzzle's own files
 
 Landlock does not mediate `chmod`, `chown`, `utimes` or `setxattr`, and path-based `truncate(2)` is mediated only from Landlock ABI v3. The Linux sandbox LLD denies path-based `truncate` via seccomp. Before loading, POL verifies:
 
-- The config dir, the state dir, the cache dir and its `trust/` subdirectory (when present), `config.toml`, the trust store and the managed bundle are owned by the current uid and are not group- or world-writable.
+- The config dir, the state dir, the cache dir and its `trust/` subdirectory (when present), `config.toml`, the trust store and the managed bundle are owned by the current uid and are not world-writable. They may be group-writable only when the group is the user's private group: the user's primary group, nobody else's primary group, and no other members. Ubuntu gives every user such a group and a `0002` umask, so a folder or file the user makes there is group-writable without anyone else being able to write it; Debian's OpenSSH accepts `~/.ssh` on the same rule. macOS's shared `staff` group never qualifies. When only the mode is wrong, the error gives the `chmod` that fixes it.
 - None of them is a symlink. Each is the expected file type.
 - Any violation aborts the session with a message naming the file and the expected owner and mode. A `chmod 000` by an agent therefore becomes a fail-closed refusal, never a silent fallback to defaults.
-- airlock's own writes pass these checks whatever the user's umask. Many Linux systems run `umask 002`, under which a plain `mkdir` makes a group-writable directory that the next session would refuse. So every directory airlock creates under the config, state and cache dirs, parents included, is made `0700`, and files it writes there get an explicit mode (`0600`, or `0644` for the CA and trust bundle that other programs read).
+- muzzle's own writes pass these checks whatever the user's umask. Many Linux systems run `umask 002`, under which a plain `mkdir` makes a group-writable directory that the next session would refuse. So every directory muzzle creates under the config, state and cache dirs, parents included, is made `0700`, and files it writes there get an explicit mode (`0600`, or `0644` for the CA and trust bundle that other programs read).
 
-Under `--unsafe-no-kernel-sandbox`, none of airlock's files are kernel-protected from the agent. The CLI's warning banner states this, and so does the audit header.
+Under `--unsafe-no-kernel-sandbox`, none of muzzle's files are kernel-protected from the agent. The CLI's warning banner states this, and so does the audit header.
 
 ### Project root discovery
 
 `{project}` is resolved once at session start. Walk up from the canonical current directory. At each directory:
 
-1. If it contains `airlock.toml`, it is the root. Stop.
+1. If it contains `muzzle.toml`, it is the root. Stop.
 2. Otherwise, if it contains a `.git` entry (directory or file), it is the root. Stop.
 
-The walk ends *before* the canonical home and at `/`. If neither marker is found, the current directory is the root. A root equal to the canonical home, to `/`, or to an ancestor of home fails resolution. An `airlock.toml` above a repository's `.git` therefore never captures sibling repositories.
+The walk ends *before* the canonical home and at `/`. If neither marker is found, the current directory is the root. A root equal to the canonical home, to `/`, or to an ancestor of home fails resolution. An `muzzle.toml` above a repository's `.git` therefore never captures sibling repositories.
 
 ## File Syntax
 
@@ -118,14 +118,14 @@ review_paths = ["scripts/git-hooks/**"]
 
 ### Schema stability
 
-`airlock.toml` is meant to be committed to many repositories, so its schema is a compatibility contract, independent of the binary's version:
+`muzzle.toml` is meant to be committed to many repositories, so its schema is a compatibility contract, independent of the binary's version:
 
 - A `version = 1` file (or one with no `version`) parses with the same meaning in every 0.x and 1.x release.
 - Keys are only added. None is renamed, removed or repurposed, and no default is loosened.
 - Unknown keys are rejected (`deny_unknown_fields`). Typos fail loudly, and a file using a newer key fails closed on an older binary instead of running without the rule. This is also why no namespace needs reserving: adding a section later breaks no v1 file.
 - A breaking change requires `version = 2`, which a file opts into; until then any other value is an error.
 
-The user-facing reference is `docs/airlock-toml.md`.
+The user-facing reference is `docs/muzzle-toml.md`.
 
 ### Top-level keys
 
@@ -160,7 +160,7 @@ The user-facing reference is `docs/airlock-toml.md`.
 
 ### Path grammar
 
-- Tokens: `~` and `{home}` stand for the resolved home, `{project}` for the project root, and `{tmp}` for the per-session temp directory the supervisor creates. `{cache_home}` and `{data_home}` stand for the XDG user cache and data dirs, resolved like airlock's own dirs: `$XDG_CACHE_HOME` / `$XDG_DATA_HOME` from the inherited environment when set and absolute, otherwise `<home>/.cache` / `<home>/.local/share`, on both platforms (tools such as uv follow XDG on macOS too). They exist because many toolchains put their caches there, and a literal `~/.cache/…` grant misses the real cache when the developer sets the variable. **General environment-variable expansion is not supported.** A grant built from these tokens is checked like any other: one that lands inside a protected or persistence path is rejected (POL-MERGE-004/005).
+- Tokens: `~` and `{home}` stand for the resolved home, `{project}` for the project root, and `{tmp}` for the per-session temp directory the supervisor creates. `{cache_home}` and `{data_home}` stand for the XDG user cache and data dirs, resolved like muzzle's own dirs: `$XDG_CACHE_HOME` / `$XDG_DATA_HOME` from the inherited environment when set and absolute, otherwise `<home>/.cache` / `<home>/.local/share`, on both platforms (tools such as uv follow XDG on macOS too). They exist because many toolchains put their caches there, and a literal `~/.cache/…` grant misses the real cache when the developer sets the variable. **General environment-variable expansion is not supported.** A grant built from these tokens is checked like any other: one that lands inside a protected or persistence path is rejected (POL-MERGE-004/005).
 - After token expansion, paths must be absolute. A relative path, an empty component, or a `..` component is an error.
 - **Canonicalization.** The longest existing prefix of the path is canonicalized (symlinks resolved; on macOS this maps `/tmp` → `/private/tmp`, `/var` → `/private/var`, `/etc` → `/private/etc`). The non-existent remainder is appended literally. A grant whose path doesn't exist at session start is **inert for that whole session on both OSes** (LNX and MAC skip it), so the meaning doesn't depend on whether the platform could follow a later-created path. This applies to protected paths too. Each protected path is kept in **both** its literal and canonical forms, so a symlinked `~/.ssh` is protected at its target.
 - **Comparison** is by path component, never by string prefix: `~/.ssh2` is not inside `~/.ssh`. On case-insensitive volumes (the macOS default, detected per volume) components are compared case-insensitively and with Unicode normalization.
@@ -192,7 +192,7 @@ Absolute filesystem paths, canonicalized like other paths. Linux abstract socket
 - **Denies are a union and always win**: `filesystem.deny` and `filesystem.deny_write`.
 - **Other lists are a union**: `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths`, `[env] pass`.
 - **Scalars:**
-  - `network.unknown` resolves to `"deny"` if any layer sets `"deny"`, otherwise `"prompt"`;
+  - `network.unknown` resolves to `"prompt"` only when a layer sets `"prompt"` and none sets `"deny"`, otherwise `"deny"` (the default: no prompts for unknown hosts);
   - `[gating] prompt_timeout`, the `[warnings]` flags, and the `[session]` and `[audit]` keys exist only in the user layer, which sets them;
   - `[ipc] posix_shm` resolves to `true` if any layer sets it.
   - `[terminal] new_ptys` resolves to `true` if the user layer sets it.
@@ -216,14 +216,14 @@ Two built-in categories that no layer, including user and managed, can lift. The
 - Tool tokens: `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.config/gh`
 - Password stores and keychains: `~/.password-store`, `~/Library/Keychains`
 - Browser profiles: Chrome, Chromium, Firefox, Safari and Brave profile dirs on both OSes
-- **airlock's own resolved config and state dirs** (policy, trust store, audit logs, anti-rollback state)
+- **muzzle's own resolved config and state dirs** (policy, trust store, audit logs, anti-rollback state)
 
 **Persistence (`deny_write`: readable, never writable).** These are files and dirs where a write plants code that later runs *outside* the sandbox:
 - Shell startup files: `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`
 - Login and service autostart: `~/Library/LaunchAgents`, `~/.config/systemd/user`, `~/.config/autostart`
 - Directories on PATH: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin`, `/opt/homebrew/bin`
 - Git and direnv: `~/.gitconfig`, `~/.config/git`, the direnv allow store (`~/.local/share/direnv`)
-- airlock's resolved **cache dir**, whose trust files decide what the agent's TLS clients trust. The built-in base layer also grants `<cache dir>/trust` as `read`, so the agent can load them (EGR).
+- muzzle's resolved **cache dir**, whose trust files decide what the agent's TLS clients trust. The built-in base layer also grants `<cache dir>/trust` as `read`, so the agent can load them (EGR).
 
 **Other built-in base-layer content:**
 - The **credential catalog** (CRED). The built-in provider emits a catalog entry only when its source environment variable is present at load time, so the merge sees only active entries.
@@ -231,20 +231,28 @@ Two built-in categories that no layer, including user and managed, can lift. The
 
 Consequence: commands that install into those PATH dirs (`cargo install`, `go install`, `pip install --user`) fail inside a session. That is intended.
 
+### The old name (airlock)
+
+muzzle shipped as airlock in 0.1.0 and 0.1.1. Its files are handled so that an upgrade can never loosen policy or expose a key:
+
+- **Sealed.** The old config, state and cache dirs (`airlock` beside muzzle's own under each XDG home) are protected in the base layer (POL-LEG-001). The old state dir holds the old CA's private key, which may still be trusted in the login Keychain, plus the placeholder key and every old audit log.
+- **Fail closed, never ignored.** A project with `airlock.toml` and no `muzzle.toml` refuses to load and says to rename it (POL-LEG-002); a user config left at the old path refuses to load and says to move it (POL-LEG-003). Ignoring either would run the agent without rules the developer wrote. `airlock.toml` still marks the project root, so the refusal fires from subdirectories too (POL-LEG-004).
+- **Not migrated automatically.** Trust approvals, Keychain secrets (service `airlock`) and the CA are left where they are: a moved file is a policy change the developer should see, a re-approval costs one prompt, and a missing secret only means nothing is injected. The 0.2.0 release notes give the steps.
+
 ## Trust Model for Project Policy
 
 ### Trust store
 
-- The trust store lives at `<state dir>/trust/`, which is a protected path. It holds **one current entry per (canonical project root, `airlock.toml`)**. Each entry records the SHA-256 of the trusted bytes and a **snapshot** of those bytes, so later changes can be shown as a diff.
+- The trust store lives at `<state dir>/trust/`, which is a protected path. It holds **one current entry per (canonical project root, `muzzle.toml`)**. Each entry records the SHA-256 of the trusted bytes and a **snapshot** of those bytes, so later changes can be shown as a diff.
 - Entries are replaced atomically (temp file and rename), so concurrent sessions in the same project never read a half-written entry. Approving a new version **replaces** the entry. Older versions are not kept as trusted, so a rollback to a previously approved looser file counts as a change.
-- **Git worktrees share approval.** When the project root is a git checkout, approving also writes a **repository entry**, keyed by the canonical git common dir. A checkout of the same repository whose `airlock.toml` is byte-identical to the repository entry is trusted without review, so `git worktree add` followed by an unattended run works. Any other bytes need review as usual. Same bytes mean the same grants, because project grants are relative to `{project}`.
+- **Git worktrees share approval.** When the project root is a git checkout, approving also writes a **repository entry**, keyed by the canonical git common dir. A checkout of the same repository whose `muzzle.toml` is byte-identical to the repository entry is trusted without review, so `git worktree add` followed by an unattended run works. Any other bytes need review as usual. Same bytes mean the same grants, because project grants are relative to `{project}`.
   - A linked worktree counts only when git's own back-pointer agrees: `{project}/.git` is a file naming a gitdir under `<common dir>/worktrees/`, and that gitdir's `gitdir` file names `{project}/.git`. Only `git worktree add` in the real repository writes that pair, so an unpacked archive with a forged `.git` file can't claim another repository's approval.
   - The repository entry holds one version, like a project entry. Approving in any checkout replaces it. Confirming a removal removes only that checkout's own entry.
-- **Pinned approval for CI and scripts.** `airlock run --trust-policy <sha256>` trusts the project file for this run only when its SHA-256 equals the pin, without review and without writing the store. A different hash, or no `airlock.toml`, aborts with exit 125 naming the file's actual hash. The pin lives in the workflow, which is reviewed code. Protecting the workflow file is the developer's job, as it already is for every other step a workflow runs.
+- **Pinned approval for CI and scripts.** `muzzle run --trust-policy <sha256>` trusts the project file for this run only when its SHA-256 equals the pin, without review and without writing the store. A different hash, or no `muzzle.toml`, aborts with exit 125 naming the file's actual hash. The pin lives in the workflow, which is reviewed code. Protecting the workflow file is the developer's job, as it already is for every other step a workflow runs.
 
 ### Loading the project file
 
-1. Open `airlock.toml` with `O_NOFOLLOW`. It must be a regular file of at most 256 KiB. A symlink, directory, FIFO or oversized file aborts the session.
+1. Open `muzzle.toml` with `O_NOFOLLOW`. It must be a regular file of at most 256 KiB. A symlink, directory, FIFO or oversized file aborts the session.
 2. Read the bytes **once**. Those same bytes are displayed, hashed and parsed.
 3. Compare the hash with the trust entry:
    - **Pinned** (`--trust-policy`): load on a match, abort otherwise. The store is not consulted.
@@ -255,13 +263,13 @@ Consequence: commands that install into those PATH dirs (`cargo install`, `go in
 
 ### Review
 
-- **Interactive.** airlock shows:
+- **Interactive.** muzzle shows:
   - the file (first-time trust) or a diff against the trusted snapshot;
   - the layer's **effective grants**, i.e. what the file adds after restrictions: write paths, domains, gates;
   - non-ASCII, control, bidi and zero-width characters, escaped and flagged.
 
   The developer answers yes or no. Yes replaces the trust entry. No aborts the session.
-- **Non-interactive** (not interactive as defined by CLI-INT-001: stdin and stdout are terminals, airlock is in the foreground process group, and `--non-interactive` is unset): abort, with an error naming `airlock policy trust`.
+- **Non-interactive** (not interactive as defined by CLI-INT-001: stdin and stdout are terminals, muzzle is in the foreground process group, and `--non-interactive` is unset): abort, with an error naming `muzzle policy trust`.
 
 ### Project-layer restrictions (apply even after review)
 
@@ -280,7 +288,7 @@ Each violation is an error that names the file, line and rule. Nothing is silent
 
 ### Changes during a session
 
-A session resolves its policy once at start. Changes to `airlock.toml` while it runs have no effect on it. They surface at the next session start as "changed since last trusted".
+A session resolves its policy once at start. Changes to `muzzle.toml` while it runs have no effect on it. They surface at the next session start as "changed since last trusted".
 
 ## Signed Managed Policy
 
@@ -293,7 +301,7 @@ A session resolves its policy once at start. Changes to `airlock.toml` while it 
   path = "/abs/path/bundle.toml"
   pubkey = "<minisign Ed25519 public key>"
   ```
-- The bundle path must not lie inside any writable grant, `{project}` or `{tmp}`. It is subject to the same ownership and mode checks as airlock's own files.
+- The bundle path must not lie inside any writable grant, `{project}` or `{tmp}`. It is subject to the same ownership and mode checks as muzzle's own files.
 - The bundle is a policy file with a required top-level `bundle_version` (u64), signed with a detached **minisign** signature in prehashed mode (`ED`), stored at `<path>.minisig`. Legacy `Ed` signatures are rejected.
 - **Anti-rollback.** The state dir records the highest `bundle_version` accepted per public key. A lower version fails closed.
 - Allowed sections in a bundle: `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts`, `protected_refs`), `[guard]`, `[env]`, `[ipc]`. `[managed]`, `[warnings]`, `[session]` and `[audit]` are not allowed.
@@ -303,7 +311,7 @@ A session resolves its policy once at start. Changes to `airlock.toml` while it 
 ## Resolution Pipeline
 
 ```
-resolve locations (home via getpwuid, config/state dirs) ─▶ integrity checks on airlock's own files
+resolve locations (home via getpwuid, config/state dirs) ─▶ integrity checks on muzzle's own files
   ─▶ discover {project} ─▶ providers load layers (parse, shape-validate, expand tokens; no canonicalization yet)
   ─▶ trust gate (project layer approved, or abort) ─▶ seed hook (CLI creates applied presets' seed files and dirs)
   ─▶ canonicalize every layer's paths
@@ -313,22 +321,22 @@ resolve locations (home via getpwuid, config/state dirs) ─▶ integrity checks
 ```
 
 - `policy_hash` is the SHA-256 of a canonical serialization of the `ResolvedPolicy`. It is recorded in the audit session header.
-- Every rule carries its provenance (`provider`, `source`, `line:col`). Consumers include it in their audit events. `airlock policy explain` (CLI LLD) prints the resolved policy with provenance.
+- Every rule carries its provenance (`provider`, `source`, `line:col`). Consumers include it in their audit events. `muzzle policy explain` (CLI LLD) prints the resolved policy with provenance.
 - Errors name `file:line:col` and the rule that was violated.
 
 ## Persisting Break-Glass Allowlists
 
 When the developer chooses "allowlist permanently" in a break-glass prompt (GATE), POL's writer:
 
-1. **Checks trust first.** It reads `airlock.toml` (`O_NOFOLLOW`, regular file) and requires its hash to equal the current trust entry. A missing file counts as matching only when the trust store has no entry for this project. If the file was changed since it was trusted, persisting is refused: the grant degrades to approve-once, the developer sees the diff, and an audit event records it.
+1. **Checks trust first.** It reads `muzzle.toml` (`O_NOFOLLOW`, regular file) and requires its hash to equal the current trust entry. A missing file counts as matching only when the trust store has no entry for this project. If the file was changed since it was trusted, persisting is refused: the grant degrades to approve-once, the developer sees the diff, and an audit event records it.
 2. Opens the project root as a directory handle (`O_DIRECTORY|O_NOFOLLOW`) and checks that its device and inode still match the session's `{project}`.
 3. Edits the content with a format-preserving TOML editor, so comments, ordering and line endings (LF or CRLF) survive, whether `allow` sits in a `[network]` table or an inline table.
-4. Writes to a random temp name with `openat(O_CREAT|O_EXCL|O_NOFOLLOW, 0600)`, then `fsync`, then `renameat` over `airlock.toml`, then `fsync`s the directory.
+4. Writes to a random temp name with `openat(O_CREAT|O_EXCL|O_NOFOLLOW, 0600)`, then `fsync`, then `renameat` over `muzzle.toml`, then `fsync`s the directory.
 5. Replaces the trust entry (hash and snapshot) with the new content, and emits an audit event.
 
-When the writer **creates** `airlock.toml` during a session that used a preset hint (POL-PROV-005), the new file also contains `extends = ["<hinted preset>"]`. Otherwise the hint would stop applying from the next session on, because the file now exists.
+When the writer **creates** `muzzle.toml` during a session that used a preset hint (POL-PROV-005), the new file also contains `extends = ["<hinted preset>"]`. Otherwise the hint would stop applying from the next session on, because the file now exists.
 
-`airlock init` writes `airlock.toml` with the same procedure. The running session receives the grant through GATE's in-memory overlay, not by re-resolving.
+`muzzle init` writes `muzzle.toml` with the same procedure. The running session receives the grant through GATE's in-memory overlay, not by re-resolving.
 
 ## Decisions & Alternatives
 
@@ -349,7 +357,7 @@ When the writer **creates** `airlock.toml` during a session that used a preset h
 ## Open Questions & Future Decisions
 
 ### Resolved
-1. ✅ Policy file name and location: `airlock.toml` at the project root plus the user config file (HLD).
+1. ✅ Policy file name and location: `muzzle.toml` at the project root plus the user config file (HLD).
 2. ✅ Extension seam: an ordered `PolicyProvider` list with local-file defaults (HLD).
 3. ✅ Project-layer powers restricted, and a persistence `deny_write` category added (probe P5, user decision 2026-12-10).
 4. ✅ Presets stay trusted when a project references them, and never contain credentials (probe P11).

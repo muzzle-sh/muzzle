@@ -235,7 +235,7 @@ destinations = ["a.example.com"]
 
 [[credentials]]
 name = "fromstore"
-source = "os-store:airlock/fromstore"
+source = "os-store:muzzle/fromstore"
 destinations = ["b.example.com"]
 "#,
         &[],
@@ -247,7 +247,7 @@ destinations = ["b.example.com"]
     assert_eq!(
         by_name(&f, "fromstore").source,
         Source::OsStore {
-            service: "airlock".into(),
+            service: "muzzle".into(),
             account: "fromstore".into()
         }
     );
@@ -275,7 +275,7 @@ fn mod_002_destinations_are_implicit_allows_and_listed() {
     );
     let line = startup_line(&c).unwrap();
     assert!(
-        line.starts_with("airlock: credentials: github → github.com, api.github.com"),
+        line.starts_with("muzzle: credentials: github → github.com, api.github.com"),
         "{line}"
     );
     assert_eq!(startup_line(&[]), None);
@@ -521,7 +521,7 @@ impl OsStore for SlowStore {
     fn read(&self, service: &str, account: &str) -> Result<Vec<u8>, String> {
         assert_eq!(
             (service, account),
-            ("airlock", "stored"),
+            ("muzzle", "stored"),
             "service/account passed through (CRED-SRC-005)"
         );
         self.threads
@@ -537,7 +537,7 @@ impl OsStore for SlowStore {
 const STORED: &str = r#"
 [[credentials]]
 name = "stored"
-source = "os-store:airlock/stored"
+source = "os-store:muzzle/stored"
 destinations = ["store.example.com"]
 "#;
 
@@ -700,7 +700,7 @@ fn src_008_denial_names_doctor() {
             "github.com",
             "credential_unavailable"
         ),
-        "airlock: credential github is unavailable for github.com (credential_unavailable); run airlock doctor at a terminal to see why\n"
+        "muzzle: credential github is unavailable for github.com (credential_unavailable); run muzzle doctor at a terminal to see why\n"
     );
 }
 
@@ -1037,7 +1037,7 @@ fn ph_001_format_and_stability() {
     let k = key();
     let p = k.placeholder("github", "");
     let s = p
-        .strip_prefix("airlock_github_")
+        .strip_prefix("muzzle_github_")
         .unwrap_or_else(|| panic!("{p}"));
     assert_eq!(s.len(), 22);
     assert!(s.bytes().all(|b| b.is_ascii_alphanumeric()), "{s}");
@@ -1053,7 +1053,7 @@ fn ph_001_format_and_stability() {
         "depends on the key"
     );
     let pre = k.placeholder("anthropic", "sk-ant-");
-    assert!(pre.starts_with("sk-ant-airlock_anthropic_"), "{pre}");
+    assert!(pre.starts_with("sk-ant-muzzle_anthropic_"), "{pre}");
     // 128 bits need 22 base62 digits; different HMAC outputs give different suffixes.
     let many: std::collections::HashSet<String> = (0..200)
         .map(|i| {
@@ -1224,7 +1224,7 @@ fn chk_004_005_denial_explained() {
     assert!(
         d.body.contains("Unset ANTHROPIC_API_KEY")
             && d.body.contains("claude setup-token")
-            && d.body.contains("airlock secret set claude-oauth"),
+            && d.body.contains("muzzle secret set claude-oauth"),
         "{}",
         d.body
     );
@@ -1522,14 +1522,14 @@ fn scrub_all(values: &[(Vec<u8>, String)], chunks: &[&[u8]]) -> Vec<u8> {
 fn vals() -> Vec<(Vec<u8>, String)> {
     vec![(
         GH.as_bytes().to_vec(),
-        "airlock_github_PLACEHOLDER0000000000000".into(),
+        "muzzle_github_PLACEHOLDER0000000000000".into(),
     )]
 }
 
 // @spec CRED-SCR-001
 #[test]
 fn scr_001_real_values_in_every_form() {
-    let p = "airlock_github_PLACEHOLDER0000000000000";
+    let p = "muzzle_github_PLACEHOLDER0000000000000";
     let hex: String = GH.bytes().map(|b| format!("{b:02x}")).collect();
     let pct: String = GH.bytes().map(|b| format!("%{b:02X}")).collect();
     for (form, text) in [
@@ -1558,17 +1558,17 @@ fn scr_002_new_tokens_redacted() {
         &[b"{\"token\":\"ghp_newnewnewnewnewnewnewnewnewnewnewnew\"}"],
     ))
     .unwrap();
-    assert_eq!(out, "{\"token\":\"airlock_redacted_github\"}");
+    assert_eq!(out, "{\"token\":\"muzzle_redacted_github\"}");
     let out =
         String::from_utf8(scrub_all(&[], &[b"key=sk-ant-abcdefghijklmnopqrstuvwxyz"])).unwrap();
-    assert!(out.contains("airlock_redacted_anthropic"), "{out}");
+    assert!(out.contains("muzzle_redacted_anthropic"), "{out}");
 }
 
 // @spec CRED-SCR-003
 #[test]
 fn scr_003_headers_and_websocket_directions() {
     let h = scrub_header_value(&vals(), format!("token={GH}").as_bytes());
-    assert_eq!(h, b"token=airlock_github_PLACEHOLDER0000000000000");
+    assert_eq!(h, b"token=muzzle_github_PLACEHOLDER0000000000000");
     let mut ws = WsScrubber::new(&vals());
     let client = ws_frame(true, 1, GH.as_bytes(), true);
     assert_eq!(ws.from_client(&client), client, "client frames unchanged");
@@ -1577,7 +1577,7 @@ fn scr_003_headers_and_websocket_directions() {
         .unwrap();
     assert_eq!(
         ws_payloads(&out),
-        [b"hi airlock_github_PLACEHOLDER0000000000000".to_vec()]
+        [b"hi muzzle_github_PLACEHOLDER0000000000000".to_vec()]
     );
 }
 
@@ -1603,7 +1603,7 @@ fn scr_004_minimal_holdback() {
         s.finish(),
     ]
     .concat();
-    assert_eq!(out, b"xairlock_github_PLACEHOLDER0000000000000 tail");
+    assert_eq!(out, b"xmuzzle_github_PLACEHOLDER0000000000000 tail");
     // A false start is released as soon as it diverges (a space ends any token run).
     let mut s = StreamScrubber::new(&vals());
     assert_eq!(s.push(b"ghp_re"), b"");
@@ -1613,7 +1613,7 @@ fn scr_004_minimal_holdback() {
     let chunks: Vec<&[u8]> = all.as_bytes().chunks(1).collect();
     assert_eq!(
         scrub_all(&vals(), &chunks),
-        b"aairlock_github_PLACEHOLDER0000000000000b"
+        b"amuzzle_github_PLACEHOLDER0000000000000b"
     );
 }
 
@@ -1786,7 +1786,7 @@ fn scr_007_websocket_messages_across_fragments() {
         .filter(|p| p != b"ping")
         .flatten()
         .collect();
-    assert_eq!(joined, b"start airlock_github_PLACEHOLDER0000000000000 end");
+    assert_eq!(joined, b"start muzzle_github_PLACEHOLDER0000000000000 end");
     // Byte-at-a-time delivery of a frame still parses.
     let mut ws = WsScrubber::new(&vals());
     let frame = ws_frame(true, 1, GH.as_bytes(), false);
@@ -1796,7 +1796,7 @@ fn scr_007_websocket_messages_across_fragments() {
     }
     assert_eq!(
         ws_payloads(&out),
-        [b"airlock_github_PLACEHOLDER0000000000000".to_vec()]
+        [b"muzzle_github_PLACEHOLDER0000000000000".to_vec()]
     );
 }
 
@@ -1823,7 +1823,7 @@ fn warn_001_004_env_credentials_on_macos_once() {
         .expect("one per env: credential");
     assert_eq!(gh.kind, WarnKind::EnvCredential);
     assert!(
-        gh.text.contains("GITHUB_TOKEN") && gh.text.contains("airlock secret set github"),
+        gh.text.contains("GITHUB_TOKEN") && gh.text.contains("muzzle secret set github"),
         "{}",
         gh.text
     );

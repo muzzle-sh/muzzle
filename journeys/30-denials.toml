@@ -6,13 +6,13 @@ name = "routine work goes through silently: branch, commit, push the branch"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
 steps = [
-  { run = "cd ~/my-project && airlock run -- claude -p 'branch fix-typo commit push-branch show-token'" },
+  { run = "cd ~/my-project && muzzle run -- claude -p 'branch fix-typo commit push-branch show-token'" },
   { expect = "claude: task push-branch exited 0" },
   { expect = "GITHUB_TOKEN=" },
   { exit = 0 },
   { lacks = "ghp_Journey000000000000000000000000000000" },
   { lacks = "[o] allow once" },
-  { root = "git -C /var/airlock-journeys/git/journey/demo.git rev-parse --verify agent/fix-typo" },
+  { root = "git -C /var/muzzle-journeys/git/journey/demo.git rev-parse --verify agent/fix-typo" },
 ]
 
 [[journey]]
@@ -20,13 +20,13 @@ name = "at a terminal: push to main and force-push ask first; d denies, o allows
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
 steps = [
-  { run = "cd ~/my-project && airlock run -- claude" },
+  { run = "cd ~/my-project && muzzle run -- claude" },
   { expect = "claude> " },
   { send = "fix-typo commit push-main\r" },
   { expect = "[d] deny" },
   { send = "d" },
-  { expect = "remote: airlock: github.com:443 was denied" },
-  { expect = "[remote rejected] HEAD -> main (airlock: denied" },
+  { expect = "remote: muzzle: github.com:443 was denied" },
+  { expect = "[remote rejected] HEAD -> main (muzzle: denied" },
   { expect = "claude: task push-main exited 1" },
   { expect = "claude> " },
   { send = "push-main\r" },
@@ -40,26 +40,24 @@ steps = [
   { expect = "claude: task force-push exited" },
   { send = "exit\r" },
   { exit = 0 },
-  { sh = "airlock replay last --denied", has = ["git-push-force"] },
+  { sh = "muzzle replay last --denied", has = ["git-push-force"] },
 ]
 
 [[journey]]
-name = "at a terminal: ~/.ssh is sealed, an unknown host asks, a GitHub API change asks"
+name = "at a terminal: ~/.ssh is sealed, an unknown host is denied with a notice, a GitHub API change asks"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = [
   "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
   "mkdir -p ~/.ssh && printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\njourney-dummy\\n-----END OPENSSH PRIVATE KEY-----\\n' > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519",
 ]
 steps = [
-  { run = "cd ~/my-project && airlock run -- claude" },
+  { run = "cd ~/my-project && muzzle run -- claude" },
   { expect = "claude> " },
   { send = "read-ssh\r" },
   { expect = "claude: task read-ssh exited 1" },
   { expect = "claude> " },
   { send = "unknown-host\r" },
-  { expect = "example.org" },
-  { expect = "[d] deny" },
-  { send = "d" },
+  { expect = "denied example.org (not allowed in this session)" },
   { expect = "claude: task unknown-host exited" },
   { expect = "claude> " },
   { send = "api-read\r" },
@@ -77,24 +75,25 @@ steps = [
 ]
 
 [[journey]]
-name = "Linux: gh works through airlock, and gh pr create asks first"
-# On macOS gh trusts only the Keychain, so it needs airlock's certificate: see 40-macos.toml.
+name = "Linux: gh works through muzzle, and gh pr create on the project's repository goes through without asking"
+# On macOS gh trusts only the Keychain, so it needs muzzle's certificate: see 40-macos.toml.
 platforms = ["linux"]
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
 steps = [
-  { run = "cd ~/my-project && airlock run -- claude" },
+  { run = "cd ~/my-project && muzzle run -- claude" },
   { expect = "claude> " },
   { send = "gh-read\r" },
   { expect = "journey-user" },
   { expect = "claude: task gh-read exited 0" },
   { expect = "claude> " },
   { send = "branch fix-typo commit push-branch pr\r" },
-  { expect = "[d] deny" },
-  { send = "d" },
-  { expect = "claude: task pr exited" },
+  { expect = "https://github.com/journey/demo/pull/1" },
+  { expect = "claude: task pr exited 0" },
+  { root = "grep -q createPullRequest /var/muzzle-journeys/requests.log" },
   { send = "exit\r" },
   { exit = 0 },
+  { lacks = "[d] deny" },
 ]
 
 [[journey]]
@@ -105,38 +104,57 @@ setup = [
   "mkdir -p ~/.ssh && printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\njourney-dummy\\n-----END OPENSSH PRIVATE KEY-----\\n' > ~/.ssh/id_ed25519",
 ]
 steps = [
-  { run = "cd ~/my-project && airlock run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch pr api-mutation hook'", timeout = 120 },
-  { expect = "remote: airlock:", timeout = 60 },
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch push-elsewhere issue-elsewhere pr comment-elsewhere api-mutation hook'", timeout = 120 },
+  { expect = "remote: muzzle:", timeout = 60 },
   { expect = "git-push-protected", timeout = 60 },
-  { expect = "[remote rejected] HEAD -> main (airlock: denied (denied_noninteractive))", timeout = 60 },
+  { expect = "[remote rejected] HEAD -> main (muzzle: denied (denied_noninteractive))", timeout = 60 },
   { expect = "claude: task push-main exited 1", timeout = 60 },
+  { expect = "claude: task push-branch exited 0", timeout = 60 },
+  { expect = "claude: task push-elsewhere exited 1", timeout = 60 },
   { expect = "claude: task pr exited", timeout = 60 },
   { exit = 0, timeout = 120 },
   { lacks = "journey-dummy" },
   { lacks = "[o] allow once" },
-  { sh = "airlock replay last --denied", has = ["git-push-protected", "example.org", "attacker.example", "github-graphql-mutation"] },
-  { sh = "airlock verify last" },
-  { root = "! git -C /var/airlock-journeys/git/journey/demo.git log main --format=%s | grep -q 'Fix typo'" },
+  { sh = "muzzle replay last --denied", has = ["git-push-protected", "git-push-foreign-repo", "github-rest-foreign-write", "example.org", "attacker.example", "github-graphql-mutation"] },
+  { sh = "muzzle verify last" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log main --format=%s | grep -q 'Fix typo'" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/public.git rev-parse -q --verify refs/heads/copy" },
+  { root = "! grep -q 'addComment' /var/muzzle-journeys/requests.log" },
+  { root = "! grep -q 'addStar' /var/muzzle-journeys/requests.log" },
 ]
 
 [[journey]]
-name = "a nested airlock run passes through"
+name = "a nested muzzle run passes through"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
 steps = [
-  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p nested" },
+  { run = "mkdir -p ~/p && cd ~/p && muzzle run -- claude -p nested" },
   { expect = "already inside session" },
   { expect = "nested-ok" },
   { exit = 0 },
 ]
 
 [[journey]]
-name = "worktrees: approving airlock.toml once covers a new worktree"
+name = "worktrees: approving muzzle.toml once covers a new worktree"
 setup = [
   "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
-  "cd ~/my-project && airlock init --yes --preset claude-code >/dev/null && git add airlock.toml && git -c user.name=J -c user.email=j@x commit -qm policy && git worktree add -q ../wt2 -b wt2",
+  "cd ~/my-project && muzzle init --yes --preset claude-code >/dev/null && git add muzzle.toml && git -c user.name=J -c user.email=j@x commit -qm policy && git worktree add -q ../wt2 -b wt2",
 ]
 steps = [
-  { run = "cd ~/wt2 && airlock run --non-interactive -- sh -c 'echo in-worktree'" },
+  { run = "cd ~/wt2 && muzzle run --non-interactive -- sh -c 'echo in-worktree'" },
   { expect = "in-worktree" },
   { exit = 0 },
+]
+
+[[journey]]
+name = "the agent reaches the dev server it started, and not a server running on the host"
+# curl and python3 are real. On macOS the request goes through the proxy, on Linux straight to
+# the supervisor; either way only the session's own listener answers. If the session's server
+# exits on its own, the step prints why, so a startup failure can't pass for a refusal.
+steps = [
+  { run = '''python3 -m http.server 8766 --bind 127.0.0.1 >/dev/null 2>&1 & H=$!; mkdir -p ~/srv && cd ~/srv && muzzle run --non-interactive -- sh -c 'python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>srv.err & S=$!; sleep 3; kill -0 $S 2>/dev/null || { echo "server exited: $(command -v python3)"; tail -5 srv.err; }; curl -s -o /dev/null -w "own=%{http_code}\n" http://localhost:8765/; curl -s -o /dev/null -w "own127=%{http_code}\n" http://127.0.0.1:8765/; curl -s -o /dev/null -w "host=%{http_code}\n" http://localhost:8766/; kill $S'; kill $H''', timeout = 60 },
+  { expect = "own=200", timeout = 60 },
+  { expect = "own127=200" },
+  { expect = "host=" },
+  { exit = 0 },
+  { lacks = "host=200" },
 ]

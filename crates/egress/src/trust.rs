@@ -11,7 +11,7 @@ use sandbox_core::policy::EnvSnapshot;
 
 pub const BUNDLE: &str = "bundle.pem";
 pub const EXTRA: &str = "extra.pem";
-pub const CA_FILE: &str = "airlock-ca.pem";
+pub const CA_FILE: &str = "muzzle-ca.pem";
 pub const KEY_FILE: &str = "cache-key";
 pub const MAX_FILE: u64 = 4 * 1024 * 1024;
 
@@ -119,13 +119,13 @@ pub fn collect_inherited(sources: &[PathBuf], notice: &mut dyn FnMut(String)) ->
         match std::fs::metadata(s) {
             Ok(m) if m.len() > MAX_FILE => {
                 notice(format!(
-                    "airlock: skipping CA file {} (larger than 4 MiB)",
+                    "muzzle: skipping CA file {} (larger than 4 MiB)",
                     s.display()
                 ));
                 continue;
             }
             Err(e) => {
-                notice(format!("airlock: can't read CA file {}: {e}", s.display()));
+                notice(format!("muzzle: can't read CA file {}: {e}", s.display()));
                 continue;
             }
             Ok(_) => {}
@@ -138,7 +138,7 @@ pub fn collect_inherited(sources: &[PathBuf], notice: &mut dyn FnMut(String)) ->
                     }
                 }
             }
-            Err(e) => notice(format!("airlock: can't read CA file {}: {e}", s.display())),
+            Err(e) => notice(format!("muzzle: can't read CA file {}: {e}", s.display())),
         }
     }
     out
@@ -176,7 +176,7 @@ pub fn platform_roots() -> Vec<Vec<u8>> {
 }
 
 /// The three files' PEM text: (bundle, extra, ca). Deduplicated by hash, ordered inherited,
-/// platform, airlock CA.
+/// platform, muzzle CA.
 // @spec EGR-TRUST-001, EGR-TRUST-005
 pub fn render(inherited: &[Vec<u8>], platform: &[Vec<u8>], ca: &[u8]) -> (String, String, String) {
     let join = |parts: &[&[Vec<u8>]]| {

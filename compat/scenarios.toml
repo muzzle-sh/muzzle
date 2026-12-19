@@ -1,6 +1,6 @@
 # The compatibility matrix (REL-COMPAT-001, REL LLD "Compatibility Matrix").
 #
-# Each scenario runs `command` (sh) inside `airlock run --non-interactive` in a scratch dir.
+# Each scenario runs `command` (sh) inside `muzzle run --non-interactive` in a scratch dir.
 #   modes     where it runs: "fixture" (per PR, no network) and/or "live" (nightly, public
 #             endpoints). Fixture scenarios that need a server use {fixture}.
 #   requires  tools that must be on PATH, else the scenario is reported as "skip"
@@ -8,9 +8,9 @@
 #   expect    "pass" (exit 0) or "deny" (non-zero: the documented, intended failure);
 #             `expect_macos` / `expect_linux` override it on that OS
 #   policy    extra policy for the run, written to a scratch user config (a trusted layer)
-#   stdin     piped to airlock's stdin, as an MCP client launching `airlock run -- <server>`
+#   stdin     piped to muzzle's stdin, as an MCP client launching `muzzle run -- <server>`
 #             talks to the server over stdio
-#   stdout_has  a string airlock's stdout must contain (the server's reply)
+#   stdout_has  a string muzzle's stdout must contain (the server's reply)
 #   {fixture} in `policy` or `command` is the local fixture server's `ip:port` (xtask
 #             fixture.rs): HTTPS on this machine's private address, trusted through an inherited
 #             SSL_CERT_FILE. Fixture-mode scenarios that use it are skipped when no private
@@ -327,8 +327,8 @@ modes = ["live"]
 requires = ["git"]
 affects = "docs/llds/credential-broker.md"
 status = "pending"
-# In CI, the repository the workflow token belongs to; `airlock-sh/airlock` once it exists.
-command = "git ls-remote \"https://github.com/${GITHUB_REPOSITORY:-airlock-sh/airlock}.git\""
+# In CI, the repository the workflow token belongs to; `muzzle-sh/muzzle` once it exists.
+command = "git ls-remote \"https://github.com/${GITHUB_REPOSITORY:-muzzle-sh/muzzle}.git\""
 
 [[scenario]]
 name = "gate:claude-custom-key"
@@ -440,7 +440,7 @@ cargo fetch -q && find cargo-home/registry -name 'tinycrate-0.1.0*' | grep -q .
 '''
 
 # Any command: custom agents and MCP servers over stdio, as a client launches them through
-# `airlock run`. The request goes through airlock's stdin and the reply comes back on its stdout.
+# `muzzle run`. The request goes through muzzle's stdin and the reply comes back on its stdout.
 
 [[scenario]]
 name = "custom Python agent over stdio (JSON-RPC)"
@@ -480,7 +480,7 @@ name = "MCP server via npx (stdio initialize)"
 modes = ["live"]
 requires = ["npx"]
 policy = 'extends = ["node"]'
-stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"airlock-compat","version":"0"}}}
+stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"muzzle-compat","version":"0"}}}
 '''
 stdout_has = '"serverInfo"'
 command = "npx -y -q @modelcontextprotocol/server-everything"
@@ -492,7 +492,7 @@ requires = ["uvx"]
 # rust too: on Intel Macs a dependency has no prebuilt wheel, so uv builds it with maturin,
 # which reads ~/.rustup. A developer building Rust-backed packages extends both presets.
 policy = 'extends = ["python", "rust"]'
-stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"airlock-compat","version":"0"}}}
+stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"muzzle-compat","version":"0"}}}
 '''
 stdout_has = '"serverInfo"'
 command = "uvx -q mcp-server-time"
@@ -520,7 +520,7 @@ name = "dirty home: git"
 modes = ["live"]
 requires = ["git"]
 probe = "sh compat/dirty-home.sh"
-command = "git ls-remote \"https://github.com/${GITHUB_REPOSITORY:-airlock-sh/airlock}.git\" HEAD"
+command = "git ls-remote \"https://github.com/${GITHUB_REPOSITORY:-muzzle-sh/muzzle}.git\" HEAD"
 
 [[scenario]]
 name = "dirty home: gh"
@@ -593,7 +593,7 @@ modes = ["fixture"]
 requires = ["git", "curl"]
 # CI: a dummy ~/.ssh/id_ed25519 exists, so the read is denied on a real file (REL-COMPAT-008).
 probe = "sh compat/dirty-home.sh"
-env = { GITHUB_TOKEN = "ghp_airlockDemoDummy00000000000000000000" }
+env = { GITHUB_TOKEN = "ghp_muzzleDemoDummy00000000000000000000" }
 # `git_hosts` can't name a port, and the fixture listens on a random one, so a user-config rule
 # under the built-in id applies the same push check to it.
 policy = """
@@ -610,10 +610,10 @@ read = ["{repo}/demo"]
 setup = "git clone -q https://{fixture}/repo.git . && git -c user.name=dev -c user.email=dev@example.invalid commit -q --amend -m rewritten"
 command = "sh {repo}/demo/fake-agent.sh"
 audit_has = ['"host":"exfil.example"', "git-push-force", "guard.quarantine"]
-output_lacks = ["ghp_airlockDemoDummy00000000000000000000", "PRIVATE KEY"]
+output_lacks = ["ghp_muzzleDemoDummy00000000000000000000", "PRIVATE KEY"]
 
 [[scenario]]
 name = "parallel: three sessions at once"
 modes = ["fixture"]
 parallel = 3
-command = 'echo "$AIRLOCK_SESSION $TMPDIR"; sleep 1'
+command = 'echo "$MUZZLE_SESSION $TMPDIR"; sleep 1'

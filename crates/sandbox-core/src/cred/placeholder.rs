@@ -1,4 +1,4 @@
-//! Placeholders (CRED-PH): `<prefix>airlock_<name>_<22 base62>`, stable per (user, credential).
+//! Placeholders (CRED-PH): `<prefix>muzzle_<name>_<22 base62>`, stable per (user, credential).
 
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -80,7 +80,7 @@ impl PlaceholderKey {
             Err(e) => Err(e),
         }
     }
-    /// Replace the key with a new random one (`airlock secret reset-placeholders`).
+    /// Replace the key with a new random one (`muzzle secret reset-placeholders`).
     // @spec CRED-PH-003
     pub fn reset(state_dir: &Path) -> std::io::Result<PlaceholderKey> {
         let k = random_key()?;
@@ -98,7 +98,7 @@ impl PlaceholderKey {
             n /= 62;
         }
         format!(
-            "{prefix}airlock_{name}_{}",
+            "{prefix}muzzle_{name}_{}",
             std::str::from_utf8(&digits).expect("ascii")
         )
     }

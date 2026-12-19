@@ -204,7 +204,7 @@ impl StreamScrubber {
             hits.push(Hit {
                 start: st,
                 end: en,
-                repl: format!("airlock_redacted_{}", TOKEN_RES[i].0).into_bytes(),
+                repl: format!("muzzle_redacted_{}", TOKEN_RES[i].0).into_bytes(),
             });
             last = en;
         }

@@ -1,4 +1,4 @@
-//! `airlock trust install|uninstall` (EGR-CMD).
+//! `muzzle trust install|uninstall` (EGR-CMD).
 
 use sha1::Digest;
 
@@ -9,7 +9,7 @@ pub trait Keychain {
 }
 
 const SECURITY: &str = "/usr/bin/security";
-const LINUX_NOTE: &str = "airlock: no installation is needed on Linux; agents use airlock's trust files through their environment";
+const LINUX_NOTE: &str = "muzzle: no installation is needed on Linux; agents use muzzle's trust files through their environment";
 
 fn login_keychain() -> String {
     let home = std::env::var("HOME").unwrap_or_default();
@@ -26,7 +26,7 @@ fn run(kc: &dyn Keychain, args: &[&str]) -> Result<(i32, String), String> {
         .map(str::to_string)
         .collect();
     kc.run(&argv)
-        .map_err(|e| format!("airlock: can't run {SECURITY}: {e}"))
+        .map_err(|e| format!("muzzle: can't run {SECURITY}: {e}"))
 }
 
 /// `Ok(message)` or `Err(message)` (non-zero exit).
@@ -36,7 +36,7 @@ pub fn install(ca_pem_path: &std::path::Path, kc: &dyn Keychain) -> Result<Strin
         return Ok(LINUX_NOTE.into());
     }
     if !kc.gui_session() {
-        return Err("airlock: `airlock trust install` requires a logged-in GUI session (macOS asks for confirmation to change trust settings)".into());
+        return Err("muzzle: `muzzle trust install` requires a logged-in GUI session (macOS asks for confirmation to change trust settings)".into());
     }
     let kcpath = login_keychain();
     let pem = ca_pem_path.display().to_string();
@@ -55,11 +55,11 @@ pub fn install(ca_pem_path: &std::path::Path, kc: &dyn Keychain) -> Result<Strin
     )?;
     if code != 0 {
         return Err(format!(
-            "airlock: security add-trusted-cert failed ({code}): {}",
+            "muzzle: security add-trusted-cert failed ({code}): {}",
             out.trim()
         ));
     }
-    Ok("airlock: installed the airlock CA in your login keychain, trusted for SSL only".into())
+    Ok("muzzle: installed the muzzle CA in your login keychain, trusted for SSL only".into())
 }
 
 // @spec EGR-CMD-003, EGR-CMD-004
@@ -68,7 +68,7 @@ pub fn uninstall(ca_der: &[u8], kc: &dyn Keychain) -> Result<String, String> {
         return Ok(LINUX_NOTE.into());
     }
     if !installed(ca_der, kc) {
-        return Ok("airlock: the airlock CA is not installed in your login keychain".into());
+        return Ok("muzzle: the muzzle CA is not installed in your login keychain".into());
     }
     let kcpath = login_keychain();
     let (code, out) = run(
@@ -77,11 +77,11 @@ pub fn uninstall(ca_der: &[u8], kc: &dyn Keychain) -> Result<String, String> {
     )?;
     if code != 0 {
         return Err(format!(
-            "airlock: security delete-certificate failed ({code}): {}",
+            "muzzle: security delete-certificate failed ({code}): {}",
             out.trim()
         ));
     }
-    Ok("airlock: removed the airlock CA and its trust settings from your login keychain".into())
+    Ok("muzzle: removed the muzzle CA and its trust settings from your login keychain".into())
 }
 
 /// Whether `ca_der` is in the login keychain.
@@ -100,7 +100,7 @@ pub fn installed(ca_der: &[u8], kc: &dyn Keychain) -> bool {
             "-a",
             "-Z",
             "-c",
-            "airlock local interception CA",
+            "muzzle local interception CA",
             &kcpath,
         ],
     ) {
@@ -111,7 +111,7 @@ pub fn installed(ca_der: &[u8], kc: &dyn Keychain) -> bool {
     }
 }
 
-/// `airlock trust rotate`: a new CA, the trust dir rebuilt, and the keychain entry replaced if
+/// `muzzle trust rotate`: a new CA, the trust dir rebuilt, and the keychain entry replaced if
 /// the old CA was installed.
 // @spec EGR-CA-003
 pub fn rotate(
@@ -121,7 +121,7 @@ pub fn rotate(
     hostname: &str,
     kc: &dyn Keychain,
 ) -> Result<String, String> {
-    let e = |x: std::io::Error| format!("airlock: trust rotate: {x}");
+    let e = |x: std::io::Error| format!("muzzle: trust rotate: {x}");
     let old = crate::ca::Ca::load_or_create(state_dir, user, hostname).map_err(e)?;
     let was = installed(&old.cert_der(), kc);
     let new = crate::ca::Ca::rotate(state_dir, user, hostname).map_err(e)?;
@@ -148,7 +148,7 @@ pub fn rotate(
         &key,
     )
     .map_err(e)?;
-    let mut msg = String::from("airlock: generated a new airlock CA and rebuilt the trust files");
+    let mut msg = String::from("muzzle: generated a new muzzle CA and rebuilt the trust files");
     if was {
         uninstall(&old.cert_der(), kc)?;
         install(&trust_dir.join(crate::trust::CA_FILE), kc)?;

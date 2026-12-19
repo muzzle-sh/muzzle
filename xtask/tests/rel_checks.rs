@@ -57,11 +57,11 @@ fn ci_002_this_repo() {
 // @spec REL-BLD-004
 #[test]
 fn bld_004_size() {
-    assert!(size::check(size::Kind::Linux, "airlock", 12 * 1024 * 1024).is_ok());
-    let e = size::check(size::Kind::Linux, "airlock-x86_64", 12 * 1024 * 1024 + 1).unwrap_err();
-    assert!(e.contains("airlock-x86_64") && e.contains("12"), "{e}");
-    assert!(size::check(size::Kind::Universal2, "airlock", 24 * 1024 * 1024).is_ok());
-    assert!(size::check(size::Kind::Universal2, "airlock", 24 * 1024 * 1024 + 1).is_err());
+    assert!(size::check(size::Kind::Linux, "muzzle", 12 * 1024 * 1024).is_ok());
+    let e = size::check(size::Kind::Linux, "muzzle-x86_64", 12 * 1024 * 1024 + 1).unwrap_err();
+    assert!(e.contains("muzzle-x86_64") && e.contains("12"), "{e}");
+    assert!(size::check(size::Kind::Universal2, "muzzle", 24 * 1024 * 1024).is_ok());
+    assert!(size::check(size::Kind::Universal2, "muzzle", 24 * 1024 * 1024 + 1).is_err());
     assert!(
         xtask::run(&[
             "size-check".into(),
@@ -73,7 +73,7 @@ fn bld_004_size() {
 
 fn file_of(n: u64) -> std::path::PathBuf {
     let d = tempfile::tempdir().unwrap().keep();
-    let p = d.join("airlock");
+    let p = d.join("muzzle");
     std::fs::File::create(&p).unwrap().set_len(n).unwrap();
     p
 }

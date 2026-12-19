@@ -247,6 +247,19 @@ pub fn slot_marked(pid: Pid, marker: &Path) -> bool {
     may_read(pid, &m) && !may_read(pid, &control)
 }
 
+/// Whether a process inside the slot's sandbox is listening on TCP `port` now (MAC-NET-006).
+/// `hint` (the tracked processes) is scanned first; all processes after, so a server forked a
+/// moment ago is not missed. Membership is `sandbox_check`'s answer, not the hint's.
+// @spec MAC-NET-006
+pub fn session_listens(port: u16, hint: &[Pid], marker: &Path) -> bool {
+    let hit = |pid: Pid| listening_ports(pid).contains(&port) && slot_marked(pid, marker);
+    hint.iter().any(|p| hit(*p))
+        || all_pids()
+            .into_iter()
+            .filter(|p| !hint.contains(p))
+            .any(hit)
+}
+
 /// A process's start time, µs since the epoch (`PROC_PIDTBSDINFO`).
 pub fn start_time_us(pid: Pid) -> Option<u64> {
     info(pid).map(|i| i.start_us)

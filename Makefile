@@ -5,7 +5,7 @@ RELAX ?= 1
 .PHONY: bench bench-check check
 
 bench:
-	cargo build --profile bench --locked -p airlock
+	cargo build --profile bench --locked -p muzzle
 	cargo build --profile bench --locked -p egress --example latency
 	sh bench/run.sh
 

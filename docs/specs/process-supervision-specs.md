@@ -3,7 +3,7 @@
 **LLD:** `docs/llds/process-supervision.md` · **Prefix:** `PROC`
 
 Terms used throughout:
-- **Interactive**: stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set (CLI-INT-001).
+- **Interactive**: stdin is a terminal, stdout is a terminal, muzzle is in the terminal's foreground process group at start, and `--non-interactive` is not set (CLI-INT-001).
 - **Session descendant**: the agent or any process whose parent chain leads to the agent.
 - **Slot-marked** (macOS): `sandbox_check` reports that the process's sandbox allows reading the session slot's marker file and denies reading the slot control file.
 
@@ -17,14 +17,14 @@ Terms used throughout:
 - [x] **PROC-SPAWN-006**: Before applying the sandbox, the child shall close every file descriptor numbered 3 or higher except the handshake descriptor.
 - [x] **PROC-SPAWN-007**: On Linux, the child shall set `PR_SET_PDEATHSIG` to `SIGKILL`, and exit immediately if its parent is no longer the supervisor.
 - [x] **PROC-SPAWN-008**: The child shall `exec` only after the supervisor signals readiness over the handshake. If `exec` fails, the child shall report the errno over the handshake before exiting.
-- [x] **PROC-SPAWN-009**: The system shall build the agent's environment from the supervisor's environment, minus the variables the credential broker strips, plus the variables contributed by the egress proxy, the credential broker, the platform sandbox, and the CLI (`AIRLOCK_SESSION`).
+- [x] **PROC-SPAWN-009**: The system shall build the agent's environment from the supervisor's environment, minus the variables the credential broker strips, plus the variables contributed by the egress proxy, the credential broker, the platform sandbox, and the CLI (`MUZZLE_SESSION`).
 - [x] **PROC-SPAWN-010**: After building the agent's environment, the supervisor shall overwrite its own initial environment strings in memory.
 - [x] **PROC-SPAWN-011**: On Linux, the supervisor shall set `PR_SET_CHILD_SUBREAPER` before forking the agent.
 
 ## Pty Relay
 
-- [x] **PROC-PTY-001**: While the session is interactive and airlock is in the terminal's foreground process group, the system shall run the agent on a supervisor-owned pty. It shall relay the developer's terminal (in raw mode) and the pty master in both directions, and propagate window-size changes to the pty.
-- [x] **PROC-PTY-002**: If airlock starts in a background process group, then the system shall run the agent without a pty relay, as in a non-interactive session.
+- [x] **PROC-PTY-001**: While the session is interactive and muzzle is in the terminal's foreground process group, the system shall run the agent on a supervisor-owned pty. It shall relay the developer's terminal (in raw mode) and the pty master in both directions, and propagate window-size changes to the pty.
+- [x] **PROC-PTY-002**: If muzzle starts in a background process group, then the system shall run the agent without a pty relay, as in a non-interactive session.
 - [x] **PROC-PTY-003**: The pty relay shall provide a pause operation, an overlay operation and a resume operation:
   - **pause** forwards agent output until it is at a VT ground-state boundary (not inside an escape sequence), or writes `CAN` (`0x18`) to the developer's terminal if no boundary occurs within 100 ms; it then buffers agent output up to 1 MiB and stops reading the master;
   - **overlay** routes the developer's terminal input and output to the caller (GATE);
@@ -32,13 +32,13 @@ Terms used throughout:
 - [x] **PROC-PTY-004**: When reading the pty master returns `EIO` or end-of-file, the system shall treat it as hang-up, not as an error.
 - [x] **PROC-PTY-005**: After the agent is reaped, the system shall keep relaying pty master output until it reads `EIO` or end-of-file, or for at most 200 ms, whichever comes first.
 - [x] **PROC-PTY-006**: The system shall restore the developer's saved terminal attributes on normal exit, on error exit, on panic, and on receiving `SIGTERM`, `SIGINT`, `SIGHUP` or `SIGQUIT`.
-- [x] **PROC-PTY-007**: When airlock receives `SIGTSTP` while interactive, the system shall restore the terminal, forward `SIGTSTP` to the agent's process group, and stop itself. On `SIGCONT`, it shall re-enter raw mode, reapply the window size, and forward `SIGCONT`.
+- [x] **PROC-PTY-007**: When muzzle receives `SIGTSTP` while interactive, the system shall restore the terminal, forward `SIGTSTP` to the agent's process group, and stop itself. On `SIGCONT`, it shall re-enter raw mode, reapply the window size, and forward `SIGCONT`.
 - [x] **PROC-PTY-008**: The pty relay shall track which of these DEC private modes the agent has enabled on the pty: alternate screen, mouse reporting (1000, 1002, 1003, 1006), bracketed paste (2004), application cursor keys (1) and cursor visibility (25). It shall report them to the overlay caller.
 
 ## Signals
 
-- [x] **PROC-SIG-001**: When airlock receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, the system shall forward the signal to the agent's process group and begin session shutdown.
-- [x] **PROC-SIG-002**: While the session is non-interactive, when airlock receives `SIGINT`, the system shall forward it to the agent's process group.
+- [x] **PROC-SIG-001**: When muzzle receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, the system shall forward the signal to the agent's process group and begin session shutdown.
+- [x] **PROC-SIG-002**: While the session is non-interactive, when muzzle receives `SIGINT`, the system shall forward it to the agent's process group.
 - [x] **PROC-SIG-003**: The supervisor shall ignore `SIGPIPE`.
 
 ## Tracking
@@ -52,7 +52,7 @@ Terms used throughout:
 
 ## Shutdown
 
-- [x] **PROC-STOP-001**: When the agent exits, airlock receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, or the developer's stdin reaches end-of-file in an interactive session, the system shall begin session shutdown.
+- [x] **PROC-STOP-001**: When the agent exits, muzzle receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, or the developer's stdin reaches end-of-file in an interactive session, the system shall begin session shutdown.
 - [x] **PROC-STOP-002**: When shutdown begins, the system shall:
   - stop the egress proxy from accepting new connections;
   - have the connect supervisor deny new connects;
@@ -73,11 +73,11 @@ Terms used throughout:
 
 ## Exit Status
 
-- [x] **PROC-EXIT-001**: When the agent exits with code *n*, airlock shall exit with code *n*.
-- [x] **PROC-EXIT-002**: When the agent is killed by signal *s*, airlock shall restore the terminal, reset *s* to its default disposition and raise *s* against itself. If it is still running afterwards, it shall exit with code `128 + s`.
-- [x] **PROC-EXIT-003**: If `exec` of the agent fails with `ENOENT`, then airlock shall exit with code 127 and report that the command was not found.
-- [x] **PROC-EXIT-004**: If `exec` of the agent fails with `EACCES` or `EPERM` and the executable's path is not covered by any read grant, then airlock shall exit with code 126, report `denied by policy: <path> is not in any read grant`, and record an audit event.
-- [x] **PROC-EXIT-005**: If `exec` of the agent fails for any other reason, then airlock shall exit with code 126 and report the error.
+- [x] **PROC-EXIT-001**: When the agent exits with code *n*, muzzle shall exit with code *n*.
+- [x] **PROC-EXIT-002**: When the agent is killed by signal *s*, muzzle shall restore the terminal, reset *s* to its default disposition and raise *s* against itself. If it is still running afterwards, it shall exit with code `128 + s`.
+- [x] **PROC-EXIT-003**: If `exec` of the agent fails with `ENOENT`, then muzzle shall exit with code 127 and report that the command was not found.
+- [x] **PROC-EXIT-004**: If `exec` of the agent fails with `EACCES` or `EPERM` and the executable's path is not covered by any read grant, then muzzle shall exit with code 126, report `denied by policy: <path> is not in any read grant`, and record an audit event.
+- [x] **PROC-EXIT-005**: If `exec` of the agent fails for any other reason, then muzzle shall exit with code 126 and report the error.
 
 ## Performance
 

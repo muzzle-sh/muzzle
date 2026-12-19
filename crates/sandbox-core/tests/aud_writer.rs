@@ -605,7 +605,7 @@ fn anchor_line_has_session_id_and_hash_prefix() {
     let line = out
         .anchor_line
         .expect("sealed sessions print an anchor line");
-    let prefix = format!("airlock: session {SESSION_ID} sealed ");
+    let prefix = format!("muzzle: session {SESSION_ID} sealed ");
     assert!(line.starts_with(&prefix), "{line}");
     let shown = &line[prefix.len()..];
     assert!(
@@ -1225,10 +1225,10 @@ fn concurrent_index_appends_never_interleave() {
     assert_eq!(ids.len(), 800, "every entry present exactly once");
 }
 
-/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `MUZZLE_PERF_RELAX=N`
 /// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
 fn relax() -> u32 {
-    std::env::var("AIRLOCK_PERF_RELAX")
+    std::env::var("MUZZLE_PERF_RELAX")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)

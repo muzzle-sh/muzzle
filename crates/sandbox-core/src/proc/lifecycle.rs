@@ -242,19 +242,19 @@ pub fn shutdown(
     report
 }
 
-/// airlock received `SIGTSTP` while interactive: restore the terminal, forward `SIGTSTP` to the
-/// agent's process group, and stop airlock. Returns after airlock is continued.
+/// muzzle received `SIGTSTP` while interactive: restore the terminal, forward `SIGTSTP` to the
+/// agent's process group, and stop muzzle. Returns after muzzle is continued.
 // @spec PROC-PTY-007
 pub fn suspend(terminal: Option<&super::pty::TerminalGuard>, tracker: &mut dyn Tracker) {
     if let Some(t) = terminal {
         t.restore();
     }
     tracker.signal_group(libc::SIGTSTP);
-    // SIGSTOP can't be blocked or caught: airlock stops here until continued.
+    // SIGSTOP can't be blocked or caught: muzzle stops here until continued.
     unsafe { libc::kill(libc::getpid(), libc::SIGSTOP) };
 }
 
-/// airlock received `SIGCONT`: re-enter raw mode, reapply the window size, forward `SIGCONT`.
+/// muzzle received `SIGCONT`: re-enter raw mode, reapply the window size, forward `SIGCONT`.
 // @spec PROC-PTY-007
 pub fn resume(
     terminal: Option<&super::pty::TerminalGuard>,

@@ -1,31 +1,31 @@
 # Maintainer: hmalladi3 <hmalladi3@users.noreply.github.com>
 #
-# airlock-bin for the AUR (REL-INST-013): the signed release's static binary, not a source build.
+# muzzle-bin for the AUR (REL-INST-013): the signed release's static binary, not a source build.
 # After each release, set pkgver and the two sha256sums from the release's SHA256SUMS, then
 # follow packaging/aur/README.md.
-pkgname=airlock-bin
+pkgname=muzzle-bin
 pkgver=0.1.0
 pkgrel=1
 pkgdesc='Sandbox for local AI coding agents: containment, credential injection, audit'
 arch=('x86_64' 'aarch64')
-url='https://github.com/airlock-sh/airlock'
+url='https://github.com/muzzle-sh/muzzle'
 license=('Apache-2.0')
-provides=('airlock')
-conflicts=('airlock')
+provides=('muzzle')
+conflicts=('muzzle')
 options=('!strip' '!debug')
-source_x86_64=("airlock-${pkgver}-x86_64.tar.gz::https://github.com/airlock-sh/airlock/releases/download/v${pkgver}/airlock-x86_64-unknown-linux-musl.tar.gz")
-source_aarch64=("airlock-${pkgver}-aarch64.tar.gz::https://github.com/airlock-sh/airlock/releases/download/v${pkgver}/airlock-aarch64-unknown-linux-musl.tar.gz")
+source_x86_64=("muzzle-${pkgver}-x86_64.tar.gz::https://github.com/muzzle-sh/muzzle/releases/download/v${pkgver}/muzzle-x86_64-unknown-linux-musl.tar.gz")
+source_aarch64=("muzzle-${pkgver}-aarch64.tar.gz::https://github.com/muzzle-sh/muzzle/releases/download/v${pkgver}/muzzle-aarch64-unknown-linux-musl.tar.gz")
 sha256sums_x86_64=('@SHA_LINUX_X86_64@')
 sha256sums_aarch64=('@SHA_LINUX_AARCH64@')
 
 package() {
-    install -Dm755 airlock "$pkgdir/usr/bin/airlock"
-    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/airlock-bin/LICENSE"
-    install -Dm644 NOTICE "$pkgdir/usr/share/licenses/airlock-bin/NOTICE"
-    install -Dm644 THIRD_PARTY_LICENSES.html "$pkgdir/usr/share/licenses/airlock-bin/THIRD_PARTY_LICENSES.html"
+    install -Dm755 muzzle "$pkgdir/usr/bin/muzzle"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/muzzle-bin/LICENSE"
+    install -Dm644 NOTICE "$pkgdir/usr/share/licenses/muzzle-bin/NOTICE"
+    install -Dm644 THIRD_PARTY_LICENSES.html "$pkgdir/usr/share/licenses/muzzle-bin/THIRD_PARTY_LICENSES.html"
     install -d "$pkgdir/usr/share/bash-completion/completions" \
         "$pkgdir/usr/share/zsh/site-functions" "$pkgdir/usr/share/fish/vendor_completions.d"
-    ./airlock completions bash >"$pkgdir/usr/share/bash-completion/completions/airlock"
-    ./airlock completions zsh >"$pkgdir/usr/share/zsh/site-functions/_airlock"
-    ./airlock completions fish >"$pkgdir/usr/share/fish/vendor_completions.d/airlock.fish"
+    ./muzzle completions bash >"$pkgdir/usr/share/bash-completion/completions/muzzle"
+    ./muzzle completions zsh >"$pkgdir/usr/share/zsh/site-functions/_muzzle"
+    ./muzzle completions fish >"$pkgdir/usr/share/fish/vendor_completions.d/muzzle.fish"
 }

@@ -66,7 +66,7 @@ impl Warner {
             out.push(Warning {
                 kind: WarnKind::EnvCredential,
                 text: format!(
-                    "airlock: {var} came from your shell environment; on macOS sandboxed processes can read it there. Store it with: airlock secret set {}",
+                    "muzzle: {var} came from your shell environment; on macOS sandboxed processes can read it there. Store it with: muzzle secret set {}",
                     c.name
                 ),
                 credentials: vec![c.name.clone()],
@@ -96,7 +96,7 @@ impl Warner {
         vec![Warning {
             kind: WarnKind::AncestorEnv,
             text: format!(
-                "airlock: the value of credential {credential} is still in the environment of {name} (pid {pid}); on macOS sandboxed processes can read it there. Remove the export from your shell configuration"
+                "muzzle: the value of credential {credential} is still in the environment of {name} (pid {pid}); on macOS sandboxed processes can read it there. Remove the export from your shell configuration"
             ),
             credentials: vec![credential.to_string()],
             paths: vec![],
@@ -124,7 +124,7 @@ impl Warner {
         vec![Warning {
             kind: WarnKind::AgentCredentialFiles,
             text: format!(
-                "airlock: the agent can read its own login token ({list}); airlock does not protect agent login files in v1"
+                "muzzle: the agent can read its own login token ({list}); muzzle does not protect agent login files in v1"
             ),
             credentials: vec![],
             paths,
@@ -132,7 +132,7 @@ impl Warner {
     }
 }
 
-/// airlock's ancestors from the parent up to launchd: (pid, name, environment block), as far
+/// muzzle's ancestors from the parent up to launchd: (pid, name, environment block), as far
 /// as readable. macOS only.
 pub fn ancestor_environments() -> Vec<(i32, String, Vec<u8>)> {
     #[cfg(target_os = "macos")]

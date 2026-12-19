@@ -8,7 +8,7 @@ use std::path::Path;
 use super::parse::parse_layer;
 use super::{
     EnvSnapshot, LayerKind, LoadContext, Locations, Platform, PolicyError, PolicyLayer,
-    PolicyProvider, Provenance, Rule, Source, TrustClass, Unknown,
+    PolicyProvider, Provenance, Rule, Source, TrustClass,
 };
 
 /// Names of every compiled-in preset.
@@ -20,7 +20,20 @@ pub const PRESET_NAMES: &[&str] = &[
     "node",
     "python",
     "go",
+    "registries",
 ];
+
+/// The agent presets: a hint naming one also applies `registries` (POL-PROV-005).
+pub const AGENT_PRESETS: &[&str] = &["claude-code", "codex", "cursor-agent"];
+
+/// The presets a preset hint applies, in order (POL-PROV-005, POL-PERSIST-006, CLI-INIT-004).
+pub fn hint_presets(hint: &str) -> Vec<&str> {
+    if AGENT_PRESETS.contains(&hint) {
+        vec![hint, "registries"]
+    } else {
+        vec![hint]
+    }
+}
 
 // The Node install trees (CLI LLD, CLI-PRE-007) are spelled out in both agent presets: npm
 // global installs under a per-user Node manager live there, interpreter included.
@@ -84,6 +97,19 @@ write = ["{cache_home}/pip", "{cache_home}/uv"]
 allow = ["pypi.org", "files.pythonhosted.org"]
 "#;
 
+// Package downloads, network only: no cache write grants (the toolchain presets add those).
+// Publishing stays gated (package-publish) and foreign tokens stay refused (CRED-CHK-002).
+// @spec CLI-PRE-009
+const REGISTRIES: &str = r#"
+[network]
+allow = [
+    "registry.npmjs.org", "registry.yarnpkg.com",
+    "pypi.org", "files.pythonhosted.org",
+    "crates.io", "index.crates.io", "static.crates.io",
+    "proxy.golang.org", "sum.golang.org",
+]
+"#;
+
 const GO_MACOS: &str = r#"
 [filesystem]
 write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "~/Library/Caches/go-build"]
@@ -110,6 +136,7 @@ pub fn preset_source(name: &str) -> Option<&'static str> {
         "python" => PYTHON,
         "go" if cfg!(target_os = "macos") => GO_MACOS,
         "go" => GO_LINUX,
+        "registries" => REGISTRIES,
         _ => return None,
     })
 }
@@ -301,12 +328,12 @@ fn lossy(p: &Path) -> String {
 }
 
 /// Build the base layer: base grants, protected and persistence paths including the resolved
-/// airlock dirs (POL-PROT-002, POL-PROT-004), the active catalog entries (POL-PROV-007) and the
+/// muzzle dirs (POL-PROT-002, POL-PROT-004), the active catalog entries (POL-PROV-007) and the
 /// preset hint as an implicit `extends` (POL-PROV-005).
 ///
 /// The fixed content is built directly rather than parsed, to stay inside the resolution budget
 /// (POL-PERF-001); each rule gets its own provenance line in `builtin:base`.
-// @spec POL-PROT-002, POL-PROT-004, POL-PROV-005, POL-PROV-007, CLI-BASE-001
+// @spec POL-PROT-002, POL-PROT-004, POL-PROV-005, POL-PROV-007, CLI-BASE-001, POL-LEG-001
 pub fn base_layer(
     loc: &Locations,
     platform: Platform,
@@ -349,11 +376,15 @@ pub fn base_layer(
                 ),
             });
         }
-        layer.extends.push(rule(h.to_string()));
+        for p in hint_presets(h) {
+            layer.extends.push(rule(p.to_string()));
+        }
     }
     let mut deny = protected_paths(platform);
     deny.push(lossy(&loc.config_dir));
     deny.push(lossy(&loc.state_dir));
+    // The old name's dirs hold the old CA key, the placeholder key and audit logs (POL-LEG-001).
+    deny.extend(loc.legacy_dirs().iter().map(|d| lossy(d)));
     let mut deny_write = persistence_paths(platform);
     deny_write.push(lossy(&loc.cache_dir));
     dedup(&mut deny);
@@ -369,11 +400,8 @@ pub fn base_layer(
     layer.filesystem.write.push(rule("{tmp}".into()));
     layer.filesystem.deny = deny.into_iter().map(&mut rule).collect();
     layer.filesystem.deny_write = deny_write.into_iter().map(&mut rule).collect();
-    let unknown = rule(String::new());
-    layer.network.unknown = Some(Rule {
-        value: Unknown::Prompt,
-        prov: unknown.prov,
-    });
+    // `network.unknown` is left unset: it resolves to "deny" unless a layer asks for "prompt"
+    // (POL-MERGE-010).
 
     let mut creds = String::new();
     for (vars, body) in CATALOG {
@@ -414,7 +442,7 @@ impl PolicyProvider for BuiltinProvider {
     // @spec POL-PROV-002, POL-PROV-005
     fn load(&self, ctx: &LoadContext) -> Result<Vec<PolicyLayer>, PolicyError> {
         let has_project_file =
-            std::fs::symlink_metadata(ctx.project_root.join("airlock.toml")).is_ok();
+            std::fs::symlink_metadata(ctx.project_root.join("muzzle.toml")).is_ok();
         let hint = if has_project_file {
             None
         } else {

@@ -167,7 +167,7 @@ impl Dir {
     pub fn write_atomic(&self, name: &OsStr, bytes: &[u8], mode: u32) -> io::Result<()> {
         let mut r = [0u8; 8];
         let _ = getrandom::fill(&mut r);
-        let tmp = OsString::from(format!(".airlock-guard-{}", hex::encode(r)));
+        let tmp = OsString::from(format!(".muzzle-guard-{}", hex::encode(r)));
         let mut f = self.create_excl(&tmp, mode)?;
         if let Err(e) = f.write_all(bytes).and_then(|_| f.sync_all()) {
             let _ = self.unlink(&tmp);

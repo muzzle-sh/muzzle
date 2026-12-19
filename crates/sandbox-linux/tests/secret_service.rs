@@ -17,7 +17,7 @@ fn store_read_delete() {
     };
     let account = format!("selftest-{}", std::process::id());
     // A provider with no unlocked keyring prompts; headless, the prompt is dismissed.
-    match c.store("airlock test", "airlock-test", &account, b"v1\x00\xff") {
+    match c.store("muzzle test", "muzzle-test", &account, b"v1\x00\xff") {
         Ok(()) => {}
         Err(Error::Dismissed) => {
             eprintln!("skipped: the keyring is locked and its prompt can't be shown");
@@ -25,15 +25,15 @@ fn store_read_delete() {
         }
         Err(e) => panic!("{e}"),
     }
-    assert_eq!(c.read("airlock-test", &account).unwrap(), b"v1\x00\xff");
-    c.store("airlock test", "airlock-test", &account, b"v2")
+    assert_eq!(c.read("muzzle-test", &account).unwrap(), b"v1\x00\xff");
+    c.store("muzzle test", "muzzle-test", &account, b"v2")
         .unwrap();
     assert_eq!(
-        c.read("airlock-test", &account).unwrap(),
+        c.read("muzzle-test", &account).unwrap(),
         b"v2",
         "replaced, not duplicated"
     );
-    c.delete("airlock-test", &account).unwrap();
-    assert_eq!(c.read("airlock-test", &account), Err(Error::NotFound));
-    assert_eq!(c.delete("airlock-test", &account), Err(Error::NotFound));
+    c.delete("muzzle-test", &account).unwrap();
+    assert_eq!(c.read("muzzle-test", &account), Err(Error::NotFound));
+    assert_eq!(c.delete("muzzle-test", &account), Err(Error::NotFound));
 }

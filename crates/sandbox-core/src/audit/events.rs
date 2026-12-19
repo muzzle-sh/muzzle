@@ -101,7 +101,7 @@ impl Coverage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionStart {
     pub session_id: String,
-    pub airlock_version: String,
+    pub muzzle_version: String,
     pub os: String,
     pub arch: String,
     pub kernel: String,
@@ -122,7 +122,7 @@ pub fn session_start(ev_ns: u64, s: &SessionStart) -> Event {
     let c = &s.coverage;
     let mut d = json!({
         "session_id": s.session_id,
-        "airlock_version": s.airlock_version,
+        "muzzle_version": s.muzzle_version,
         "os": s.os,
         "arch": s.arch,
         "kernel": s.kernel,
@@ -181,7 +181,7 @@ pub fn session_abort(ev_ns: u64, reason: AbortReason, detail: &str) -> Event {
 
 /// AUD-EVT-004. Counts and suppressed counts are filled in by the writer.
 // @spec AUD-EVT-004
-/// `setup_ns` is airlock's pre-spawn setup time (CLI-PERF-002), when the agent was spawned.
+/// `setup_ns` is muzzle's pre-spawn setup time (CLI-PERF-002), when the agent was spawned.
 pub fn session_end(ev_ns: u64, exit_code: i32, duration_ns: u64, setup_ns: Option<u64>) -> Event {
     let mut e = ev(
         ev_ns,

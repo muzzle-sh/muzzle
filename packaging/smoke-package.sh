@@ -14,25 +14,25 @@ main() {
     case $2 in
         deb)
             arch=$(dpkg --print-architecture)
-            f=$(cd "$dir" && ls airlock_*_"$arch".deb)
+            f=$(cd "$dir" && ls muzzle_*_"$arch".deb)
             check "$f"
             (cd "$dir" && sudo apt-get install -y "./$f")
-            /usr/bin/airlock version
-            /usr/bin/airlock doctor
-            test -f /usr/share/doc/airlock/LICENSE
-            test -f /usr/share/bash-completion/completions/airlock
-            (cd "$(mktemp -d)" && /usr/bin/airlock run --non-interactive -- /bin/sh -c 'echo inside airlock')
+            /usr/bin/muzzle version
+            /usr/bin/muzzle doctor
+            test -f /usr/share/doc/muzzle/LICENSE
+            test -f /usr/share/bash-completion/completions/muzzle
+            (cd "$(mktemp -d)" && /usr/bin/muzzle run --non-interactive -- /bin/sh -c 'echo inside muzzle')
             ;;
         rpm)
-            f=$(cd "$dir" && ls airlock-*."$(uname -m)".rpm)
+            f=$(cd "$dir" && ls muzzle-*."$(uname -m)".rpm)
             check "$f"
             docker run --rm -v "$dir:/pkgs:ro" fedora:latest sh -euc "
                 dnf install -y /pkgs/$f
-                /usr/bin/airlock version
-                test -x /usr/bin/airlock
-                test -f /usr/share/doc/airlock/LICENSE
-                test -f /usr/share/zsh/site-functions/_airlock
-                test -f /usr/share/bash-completion/completions/airlock"
+                /usr/bin/muzzle version
+                test -x /usr/bin/muzzle
+                test -f /usr/share/doc/muzzle/LICENSE
+                test -f /usr/share/zsh/site-functions/_muzzle
+                test -f /usr/share/bash-completion/completions/muzzle"
             ;;
         *)
             echo "usage: $0 <dir> deb|rpm" >&2

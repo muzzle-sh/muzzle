@@ -157,7 +157,7 @@ pub fn verify_file(path: &Path) -> Result<VerifyStatus, VerifyError> {
     }
 }
 
-/// `airlock verify` exit code (AUD-VERIFY-001).
+/// `muzzle verify` exit code (AUD-VERIFY-001).
 // @spec AUD-VERIFY-001
 pub fn exit_code(result: &Result<VerifyStatus, VerifyError>) -> i32 {
     match result {

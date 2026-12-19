@@ -364,7 +364,7 @@ pub fn export(log: &[u8], opts: &ExportOptions) -> Result<Vec<u8>, ExportError> 
             Ok(b)
         }
         Format::Markdown => {
-            let mut md = format!("# airlock session export\n\nSource status: **{label}**\n\n");
+            let mut md = format!("# muzzle session export\n\nSource status: **{label}**\n\n");
             for l in chained {
                 let f = fence_for(&l);
                 md.push_str(&format!("{f}json\n{l}\n{f}\n\n"));

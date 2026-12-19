@@ -275,7 +275,7 @@ fn refuse(respond: &mut h2::server::SendResponse<Bytes>, status: u16, reason: &s
     let body = matches!(status, 403 | 421 | 503) && !text.is_empty();
     let mut r = http::Response::builder()
         .status(status)
-        .header("x-airlock-denied", reason);
+        .header("x-muzzle-denied", reason);
     if body {
         r = r
             .header("content-type", "text/plain; charset=utf-8")
@@ -372,7 +372,7 @@ async fn stream(
         Err((status, reason)) => {
             rec(&raw_target, "deny", Some(reason));
             let text = format!(
-                "airlock: this connection is for {}",
+                "muzzle: this connection is for {}",
                 hostport(&hs, info.port)
             );
             refuse(&mut respond, status, reason, &text);
@@ -385,7 +385,7 @@ async fn stream(
             &mut respond,
             503,
             "audit_degraded",
-            "airlock: the session audit log is degraded; network access is suspended",
+            "muzzle: the session audit log is degraded; network access is suspended",
         );
         return;
     }
@@ -470,7 +470,7 @@ async fn stream(
             }) {
                 let r = http::Response::builder()
                     .status(200)
-                    .header("x-airlock-denied", reason.as_str())
+                    .header("x-muzzle-denied", reason.as_str())
                     .header("content-type", "application/x-git-receive-pack-result")
                     .header("cache-control", "no-cache")
                     .header("content-length", result.len().to_string())
@@ -560,7 +560,7 @@ async fn stream(
                     &mut respond,
                     502,
                     reason,
-                    &format!("airlock: can't scrub the response from {hs}"),
+                    &format!("muzzle: can't scrub the response from {hs}"),
                 );
                 return;
             }

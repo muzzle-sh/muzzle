@@ -168,7 +168,7 @@ pub fn check(f: &Features, unsafe_no_kernel_sandbox: bool) -> Result<Layers, San
         return Err(SandboxError {
             spec: "LNX-DET-002",
             message: format!(
-                "this kernel ({}) lacks: {}. airlock requires {REQUIREMENT}. To run with only the layers available, pass --unsafe-no-kernel-sandbox",
+                "this kernel ({}) lacks: {}. muzzle requires {REQUIREMENT}. To run with only the layers available, pass --unsafe-no-kernel-sandbox",
                 f.kernel,
                 missing.join(", ")
             ),
@@ -198,7 +198,7 @@ pub fn check(f: &Features, unsafe_no_kernel_sandbox: bool) -> Result<Layers, San
     if l.landlock_abi == Some(1) {
         let w = "Landlock ABI 1: on this kernel, a rename or hard link across directories fails with EXDEV";
         l.warnings.push(w.into());
-        l.stderr.push(format!("airlock: warning: {w}"));
+        l.stderr.push(format!("muzzle: warning: {w}"));
     }
     Ok(l)
 }

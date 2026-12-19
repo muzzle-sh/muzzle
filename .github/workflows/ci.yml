@@ -14,7 +14,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   # Hosted runners aren't the reference hardware (REL-BENCH-004).
-  AIRLOCK_PERF_RELAX: 3
+  MUZZLE_PERF_RELAX: 3
 
 jobs:
   checks:
@@ -35,8 +35,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add x86_64-unknown-linux-musl && sudo apt-get install -y musl-tools
-      - run: RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target x86_64-unknown-linux-musl -p airlock
-      - run: cargo xtask size-check --linux target/x86_64-unknown-linux-musl/release/airlock
+      - run: RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target x86_64-unknown-linux-musl -p muzzle
+      - run: cargo xtask size-check --linux target/x86_64-unknown-linux-musl/release/muzzle
 
   # The Linux suite on each kernel, in VMs booted with virtme-ng (REL-CI-003).
   linux-kernels:
@@ -67,7 +67,7 @@ jobs:
           # assumes Landlock.
           tests="cargo test --workspace --locked --offline"
           if [ "${{ matrix.kernel }}" = no-landlock ]; then
-            tests="AIRLOCK_EXPECT_NO_LANDLOCK=1 cargo test --locked --offline -p airlock --test lnx_no_landlock"
+            tests="MUZZLE_EXPECT_NO_LANDLOCK=1 cargo test --locked --offline -p muzzle --test lnx_no_landlock"
           fi
           echo "kernel v$kver ${append:+($append)}"
           # Nested virtualization: start-up budgets relaxed 10x (these legs are for Landlock
@@ -76,7 +76,7 @@ jobs:
           # (its package-cache lock) are writable; tests run as the runner user, not root.
           vng --run "v$kver" ${append:+--append "$append"} --memory 4G --cpus 2 \
             --user "$(id -un)" --rwdir "$PWD" --rwdir "$HOME/.cargo" -- \
-            "cd $PWD && export HOME=$HOME RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo PATH=$HOME/.cargo/bin:\$PATH AIRLOCK_PERF_RELAX=10 && $tests"
+            "cd $PWD && export HOME=$HOME RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo PATH=$HOME/.cargo/bin:\$PATH MUZZLE_PERF_RELAX=10 && $tests"
 
   macos:
     strategy:
@@ -87,9 +87,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p airlock
-      - run: codesign --sign - --force target/release/airlock
-      - run: target/release/airlock version
+      - run: cargo build --release --locked -p muzzle
+      - run: codesign --sign - --force target/release/muzzle
+      - run: target/release/muzzle version
 
   universal2-size:
     runs-on: macos-15
@@ -98,11 +98,11 @@ jobs:
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
       - run: |
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --target "$t" -p airlock
+            MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --target "$t" -p muzzle
           done
-          lipo -create -output airlock target/aarch64-apple-darwin/release/airlock target/x86_64-apple-darwin/release/airlock
-          codesign --sign - --force airlock
-      - run: cargo xtask size-check --universal2 airlock
+          lipo -create -output muzzle target/aarch64-apple-darwin/release/muzzle target/x86_64-apple-darwin/release/muzzle
+          codesign --sign - --force muzzle
+      - run: cargo xtask size-check --universal2 muzzle
 
   compat:
     strategy:
@@ -112,7 +112,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: cargo build --release --locked -p airlock
+      - run: cargo build --release --locked -p muzzle
       - run: cargo xtask compat --mode fixture --out compat/results
       - uses: actions/upload-artifact@v4
         with:
@@ -130,20 +130,20 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Build airlock, a rebuilt airlock (another commit stamp) and the journey runner
+      - name: Build muzzle, a rebuilt muzzle (another commit stamp) and the journey runner
         run: |
-          cargo build --locked -p airlock -p xtask
-          AIRLOCK_BUILD_COMMIT=journey-rebuilt cargo build --locked -p airlock --target-dir target/journey-alt
+          cargo build --locked -p muzzle -p xtask
+          MUZZLE_BUILD_COMMIT=journey-rebuilt cargo build --locked -p muzzle --target-dir target/journey-alt
           mkdir -p "$RUNNER_TEMP/stage/src"
-          cp target/debug/airlock "$RUNNER_TEMP/stage/airlock-release"
-          cp target/journey-alt/debug/airlock "$RUNNER_TEMP/stage/airlock-rebuilt"
+          cp target/debug/muzzle "$RUNNER_TEMP/stage/muzzle-release"
+          cp target/journey-alt/debug/muzzle "$RUNNER_TEMP/stage/muzzle-rebuilt"
           cp target/debug/xtask "$RUNNER_TEMP/stage/journey-xtask"
           cp -R journeys "$RUNNER_TEMP/stage/src/"
       - name: Run the journeys
         run: sudo JOURNEY_THROWAWAY=1 bash journeys/guest.sh "$RUNNER_TEMP/stage"
       - name: Stand-in GitHub's log
         if: failure()
-        run: sudo cat /var/airlock-journeys/server.log /var/airlock-journeys/requests.log || true
+        run: sudo cat /var/muzzle-journeys/server.log /var/muzzle-journeys/requests.log || true
 
   bench:
     runs-on: ubuntu-24.04
@@ -167,4 +167,4 @@ jobs:
       - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - run: nix build -L
-      - run: ./result/bin/airlock version
+      - run: ./result/bin/muzzle version

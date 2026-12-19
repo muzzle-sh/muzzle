@@ -61,7 +61,7 @@ pub fn check_version(version: (u32, u32)) -> Result<(), SandboxError> {
     Err(SandboxError {
         spec: "MAC-PLAT-001",
         message: format!(
-            "airlock requires macOS {MIN_MAJOR} or later; this is macOS {}.{}",
+            "muzzle requires macOS {MIN_MAJOR} or later; this is macOS {}.{}",
             version.0, version.1
         ),
     })

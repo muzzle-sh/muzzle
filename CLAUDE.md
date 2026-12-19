@@ -1,4 +1,4 @@
-# airlock
+# muzzle
 
 Open-source (Apache-2.0) v1 of a single static binary that sandboxes local AI coding agents (`claude`, `codex`, custom MCP scripts) on macOS and Linux: OS-level containment, out-of-process credential injection, exfiltration guardrails, break-glass approvals, and tamper-evident session audit.
 

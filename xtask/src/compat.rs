@@ -76,9 +76,9 @@ struct Scenario {
     /// Run outside the sandbox first; non-zero means a prerequisite is missing (skip).
     probe: String,
     command: String,
-    /// Piped to airlock's stdin (an MCP client talking to a server over stdio).
+    /// Piped to muzzle's stdin (an MCP client talking to a server over stdio).
     stdin: String,
-    /// When set, airlock's stdout must contain it.
+    /// When set, muzzle's stdout must contain it.
     stdout_has: String,
     /// For a deny: at least one must appear in the output or the audit log (REL-COMPAT-007).
     denied_with: Vec<String>,
@@ -86,7 +86,7 @@ struct Scenario {
     audit_has: Vec<String>,
     /// None may appear in the output.
     output_lacks: Vec<String>,
-    /// Variables for airlock's own environment.
+    /// Variables for muzzle's own environment.
     env: Vec<(String, String)>,
     /// Run in the project dir outside the sandbox before the session, like a repo the
     /// developer already has.
@@ -105,7 +105,7 @@ pub struct Expect {
     pub stdout_has: String,
 }
 
-/// What a session did: `output` is stdout and stderr; `audit` is `airlock replay` of its log.
+/// What a session did: `output` is stdout and stderr; `audit` is `muzzle replay` of its log.
 pub struct Outcome {
     pub code: i32,
     pub stdout: String,
@@ -118,7 +118,7 @@ pub struct Outcome {
 // @spec REL-COMPAT-007
 pub fn verdict(e: &Expect, o: &Outcome) -> Result<(), String> {
     if e.deny {
-        // A denial is the agent's command failing; airlock's own abort (125) or a Rust panic is
+        // A denial is the agent's command failing; muzzle's own abort (125) or a Rust panic is
         // never the intended outcome. Exit 101 alone isn't a panic: cargo uses it for errors.
         if o.code == 0 || o.code == 125 {
             return Err(format!("expected a denial, got exit {}", o.code));
@@ -252,7 +252,7 @@ fn os_name() -> String {
     format!("{}-{}", field("ID"), field("VERSION_ID"))
 }
 
-/// Run every scenario for `mode` inside `airlock run` and write `<out>/<os>.json`
+/// Run every scenario for `mode` inside `muzzle run` and write `<out>/<os>.json`
 /// (REL-COMPAT-001). Returns the exit code: non-zero when a scenario failed.
 // @spec REL-COMPAT-001, REL-COMPAT-005
 pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
@@ -264,14 +264,14 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         }
     };
     // The most recently built binary, release or debug.
-    let airlock = ["release", "debug"]
+    let muzzle = ["release", "debug"]
         .iter()
-        .map(|p| repo.join("target").join(p).join("airlock"))
+        .map(|p| repo.join("target").join(p).join("muzzle"))
         .filter_map(|p| Some((std::fs::metadata(&p).ok()?.modified().ok()?, p)))
         .max()
         .map(|(_, p)| p);
-    let Some(airlock) = airlock else {
-        eprintln!("build airlock first (cargo build --release -p airlock)");
+    let Some(muzzle) = muzzle else {
+        eprintln!("build muzzle first (cargo build --release -p muzzle)");
         return 1;
     };
     let secrets: Vec<String> = SECRET_VARS
@@ -285,7 +285,7 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
     let tmp = std::env::temp_dir();
     let base = std::fs::canonicalize(&tmp)
         .unwrap_or(tmp)
-        .join(format!("airlock-compat-{}", std::process::id()));
+        .join(format!("muzzle-compat-{}", std::process::id()));
     // The local fixture server, started once if a selected scenario uses it.
     let uses_fixture = |s: &Scenario| {
         [&s.policy, &s.command, &s.setup]
@@ -341,14 +341,14 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
             }
         }
         let dir = base.join(i.to_string());
-        let (proj, cfg) = (dir.join("proj"), dir.join("config/airlock"));
+        let (proj, cfg) = (dir.join("proj"), dir.join("config/muzzle"));
         let made = std::fs::create_dir_all(&proj)
             .and_then(|_| std::fs::create_dir_all(&cfg))
             .and_then(|_| {
                 std::fs::write(cfg.join("config.toml"), format!("version = 1\n{policy}\n"))
             })
             .and_then(|_| {
-                // airlock's integrity check refuses group- or world-writable config (umask 002).
+                // muzzle's integrity check refuses group- or world-writable config (umask 002).
                 use std::os::unix::fs::PermissionsExt;
                 let set =
                     |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
@@ -392,7 +392,7 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
                 .env("XDG_CONFIG_HOME", dir.join("config"))
                 .env("XDG_STATE_HOME", dir.join("state"))
                 .env("XDG_CACHE_HOME", dir.join("cache"));
-            // The fixture CA, inherited: airlock trusts it upstream and adds it to the agent's
+            // The fixture CA, inherited: muzzle trusts it upstream and adds it to the agent's
             // bundle (EGR-TRUST-003).
             if let Ok(f) = &fixture {
                 c.env("SSL_CERT_FILE", &f.ca_file);
@@ -401,7 +401,7 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         use std::process::Stdio;
         let children: Vec<_> = (0..s.parallel)
             .map(|_| {
-                let mut cmd = std::process::Command::new(&airlock);
+                let mut cmd = std::process::Command::new(&muzzle);
                 cmd.args([
                     "run",
                     "--non-interactive",
@@ -430,9 +430,9 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
                 Err(e) => (-1, String::new(), e.to_string()),
             })
             .collect();
-        // airlock's own view of the sessions: replay and verify, outside the sandbox.
+        // muzzle's own view of the sessions: replay and verify, outside the sandbox.
         let tool = |args: &[&str]| {
-            let mut c = std::process::Command::new(&airlock);
+            let mut c = std::process::Command::new(&muzzle);
             c.args(args);
             xdg(&mut c);
             c.stdin(Stdio::null())
@@ -505,7 +505,7 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
                 ));
             } else if ids.len() != s.parallel {
                 res = Err(format!(
-                    "airlock sessions lists {} of {}",
+                    "muzzle sessions lists {} of {}",
                     ids.len(),
                     s.parallel
                 ));

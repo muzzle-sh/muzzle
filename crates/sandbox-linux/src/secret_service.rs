@@ -1,5 +1,5 @@
 //! A minimal Secret Service client (`org.freedesktop.secrets` on the session D-Bus) for
-//! `os-store:` sources and `airlock secret` (CRED-SRC-005, CLI-SEC-003).
+//! `os-store:` sources and `muzzle secret` (CRED-SRC-005, CLI-SEC-003).
 //!
 //! Pure Rust, no libdbus: SASL `EXTERNAL` over the bus's Unix socket and just enough of the
 //! D-Bus wire format for the calls used here. Secrets travel in the `plain` session algorithm,
@@ -806,7 +806,7 @@ mod tests {
         let v = vec![
             V::Str("plain".into()),
             V::Variant(Box::new(V::Str(String::new()))),
-            Client::attrs("airlock", "gh"),
+            Client::attrs("muzzle", "gh"),
             V::Struct(vec![
                 V::Obj("/s/1".into()),
                 V::bytes(&[]),

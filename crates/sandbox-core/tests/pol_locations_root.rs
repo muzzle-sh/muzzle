@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use common::World;
 use sandbox_core::policy::locations::{
-    ExpectedType, IntegrityItem, check_integrity, integrity_items,
+    Accounts, ExpectedType, IntegrityItem, check_integrity, check_integrity_with, integrity_items,
 };
 use sandbox_core::policy::root::discover_project_root;
 use sandbox_core::policy::{EnvSnapshot, Locations};
@@ -55,7 +55,7 @@ fn xdg_cache_and_data_homes() {
     let loc = Locations::resolve(Path::new("/home/u"), &env);
     assert_eq!(loc.cache_home, PathBuf::from("/var/cache/u"));
     assert_eq!(loc.data_home, PathBuf::from("/data/u"));
-    assert_eq!(loc.cache_dir, PathBuf::from("/var/cache/u/airlock"));
+    assert_eq!(loc.cache_dir, PathBuf::from("/var/cache/u/muzzle"));
     let env = EnvSnapshot::from_pairs([("XDG_CACHE_HOME", "rel/cache"), ("XDG_DATA_HOME", "")]);
     let loc = Locations::resolve(Path::new("/home/u"), &env);
     assert_eq!(
@@ -70,9 +70,9 @@ fn xdg_cache_and_data_homes() {
 #[test]
 fn xdg_defaults() {
     let loc = Locations::resolve(Path::new("/home/u"), &EnvSnapshot::default());
-    assert_eq!(loc.config_dir, PathBuf::from("/home/u/.config/airlock"));
-    assert_eq!(loc.state_dir, PathBuf::from("/home/u/.local/state/airlock"));
-    assert_eq!(loc.cache_dir, PathBuf::from("/home/u/.cache/airlock"));
+    assert_eq!(loc.config_dir, PathBuf::from("/home/u/.config/muzzle"));
+    assert_eq!(loc.state_dir, PathBuf::from("/home/u/.local/state/muzzle"));
+    assert_eq!(loc.cache_dir, PathBuf::from("/home/u/.cache/muzzle"));
 }
 
 // @spec POL-LOC-002, POL-LOC-003, POL-LOC-007
@@ -84,9 +84,9 @@ fn xdg_absolute_values_are_honored() {
         ("XDG_CACHE_HOME", "/x/cache"),
     ]);
     let loc = Locations::resolve(Path::new("/home/u"), &env);
-    assert_eq!(loc.config_dir, PathBuf::from("/x/cfg/airlock"));
-    assert_eq!(loc.state_dir, PathBuf::from("/x/state/airlock"));
-    assert_eq!(loc.cache_dir, PathBuf::from("/x/cache/airlock"));
+    assert_eq!(loc.config_dir, PathBuf::from("/x/cfg/muzzle"));
+    assert_eq!(loc.state_dir, PathBuf::from("/x/state/muzzle"));
+    assert_eq!(loc.cache_dir, PathBuf::from("/x/cache/muzzle"));
 }
 
 // @spec POL-LOC-002, POL-LOC-003, POL-LOC-007
@@ -98,9 +98,9 @@ fn xdg_relative_values_are_ignored() {
         ("XDG_CACHE_HOME", ""),
     ]);
     let loc = Locations::resolve(Path::new("/home/u"), &env);
-    assert_eq!(loc.config_dir, PathBuf::from("/home/u/.config/airlock"));
-    assert_eq!(loc.state_dir, PathBuf::from("/home/u/.local/state/airlock"));
-    assert_eq!(loc.cache_dir, PathBuf::from("/home/u/.cache/airlock"));
+    assert_eq!(loc.config_dir, PathBuf::from("/home/u/.config/muzzle"));
+    assert_eq!(loc.state_dir, PathBuf::from("/home/u/.local/state/muzzle"));
+    assert_eq!(loc.cache_dir, PathBuf::from("/home/u/.cache/muzzle"));
 }
 
 // @spec POL-LOC-008
@@ -114,26 +114,26 @@ fn xdg_values_are_normalized() {
     ]);
     let loc = Locations::resolve(Path::new("/home//u/"), &env);
     let raw = |p: &Path| p.as_os_str().to_str().unwrap().to_string();
-    assert_eq!(raw(&loc.config_dir), "/var/T/b/cfg/airlock");
-    assert_eq!(raw(&loc.state_dir), "/var/T/b/state/airlock");
-    assert_eq!(raw(&loc.cache_dir), "/var/T/b/cache/airlock");
+    assert_eq!(raw(&loc.config_dir), "/var/T/b/cfg/muzzle");
+    assert_eq!(raw(&loc.state_dir), "/var/T/b/state/muzzle");
+    assert_eq!(raw(&loc.cache_dir), "/var/T/b/cache/muzzle");
     assert_eq!(raw(&loc.home), "/home/u");
 }
 
 // @spec POL-LOC-004
 #[test]
-fn airlock_dirs_inside_project_tmp_or_write_grant_abort() {
+fn muzzle_dirs_inside_project_tmp_or_write_grant_abort() {
     let w = World::new();
     assert!(w.loc.check_placement(&w.project, &w.tmp, &[]).is_ok());
 
     let mut inside_project = w.loc.clone();
-    inside_project.state_dir = w.project.join(".state/airlock");
+    inside_project.state_dir = w.project.join(".state/muzzle");
     let e = inside_project
         .check_placement(&w.project, &w.tmp, &[])
         .unwrap_err();
     assert_eq!(e.spec, "POL-LOC-004");
     assert!(
-        e.message.contains(".state/airlock"),
+        e.message.contains(".state/muzzle"),
         "error should name the dir: {e}"
     );
 
@@ -164,7 +164,7 @@ fn placement_check_uses_canonical_paths() {
     let link = w.home.join("cfg-link");
     symlink(&w.project, &link).unwrap();
     let mut loc = w.loc.clone();
-    loc.config_dir = link.join("airlock");
+    loc.config_dir = link.join("muzzle");
     assert_eq!(
         loc.check_placement(&w.project, &w.tmp, &[])
             .unwrap_err()
@@ -194,15 +194,143 @@ fn integrity_accepts_private_owned_files() {
     .unwrap();
 }
 
+/// An account database where the file's group is shared (or private, per the fields).
+struct Fake {
+    primary: Option<u32>,
+    members: Vec<String>,
+    others: bool,
+}
+impl Accounts for Fake {
+    fn user(&self, _uid: u32) -> Option<(u32, String)> {
+        self.primary.map(|g| (g, "me".to_string()))
+    }
+    fn members(&self, _gid: u32) -> Option<Vec<String>> {
+        Some(self.members.clone())
+    }
+    fn primary_for_others(&self, _gid: u32, _uid: u32) -> bool {
+        self.others
+    }
+}
+fn gid_of(p: &Path) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(p).unwrap().gid()
+}
+fn private(p: &Path) -> Fake {
+    Fake {
+        primary: Some(gid_of(p)),
+        members: vec![],
+        others: false,
+    }
+}
+
 // @spec POL-LOC-005
 #[test]
 fn integrity_rejects_group_or_world_writable() {
     let w = World::new();
+    let shared = Fake {
+        primary: None,
+        members: vec!["alice".into()],
+        others: true,
+    };
     fs::set_permissions(&w.loc.state_dir, fs::Permissions::from_mode(0o770)).unwrap();
-    let e = check_integrity(&[item(w.loc.state_dir.clone(), ExpectedType::Dir)]).unwrap_err();
+    let it = [item(w.loc.state_dir.clone(), ExpectedType::Dir)];
+    let e = check_integrity_with(&it, &shared).unwrap_err();
     assert_eq!(e.spec, "POL-LOC-005");
     fs::set_permissions(&w.loc.state_dir, fs::Permissions::from_mode(0o702)).unwrap();
-    assert!(check_integrity(&[item(w.loc.state_dir.clone(), ExpectedType::Dir)]).is_err());
+    assert!(
+        check_integrity_with(&it, &private(&w.loc.state_dir)).is_err(),
+        "world-writable, even in a private group"
+    );
+}
+
+// @spec POL-LOC-005, POL-LOC-009
+#[test]
+fn loc_009_private_group_may_write() {
+    let w = World::new();
+    w.write_user_config("");
+    let cfg = w.loc.config_dir.join("config.toml");
+    fs::set_permissions(&w.loc.config_dir, fs::Permissions::from_mode(0o775)).unwrap();
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o664)).unwrap();
+    let it = [
+        item(w.loc.config_dir.clone(), ExpectedType::Dir),
+        item(cfg.clone(), ExpectedType::File),
+    ];
+    check_integrity_with(&it, &private(&cfg)).unwrap();
+    // Listing only the user as a member is still private.
+    let mut me_only = private(&cfg);
+    me_only.members = vec!["me".into()];
+    check_integrity_with(&it, &me_only).unwrap();
+}
+
+// @spec POL-LOC-009
+#[test]
+fn loc_009_shared_groups_may_not_write() {
+    let w = World::new();
+    w.write_user_config("");
+    let cfg = w.loc.config_dir.join("config.toml");
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o664)).unwrap();
+    let it = [item(cfg.clone(), ExpectedType::File)];
+    let g = gid_of(&cfg);
+    for (why, f) in [
+        (
+            "another member",
+            Fake {
+                primary: Some(g),
+                members: vec!["alice".into()],
+                others: false,
+            },
+        ),
+        (
+            "another user's primary group",
+            Fake {
+                primary: Some(g),
+                members: vec![],
+                others: true,
+            },
+        ),
+        (
+            "not the user's primary group",
+            Fake {
+                primary: Some(g.wrapping_add(1)),
+                members: vec![],
+                others: false,
+            },
+        ),
+        (
+            "unknown user",
+            Fake {
+                primary: None,
+                members: vec![],
+                others: false,
+            },
+        ),
+    ] {
+        assert!(
+            check_integrity_with(&it, &f).is_err(),
+            "{why} must not be able to write"
+        );
+    }
+}
+
+// @spec POL-LOC-006
+#[test]
+fn loc_006_mode_error_gives_the_chmod() {
+    let w = World::new();
+    w.write_user_config("");
+    let cfg = w.loc.config_dir.join("config.toml");
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o666)).unwrap();
+    let e =
+        check_integrity_with(&[item(cfg.clone(), ExpectedType::File)], &private(&cfg)).unwrap_err();
+    assert!(
+        e.message.contains(&format!("chmod go-w {}", cfg.display())),
+        "{}",
+        e.message
+    );
+    // A symlink is not a mode problem: no chmod suggested.
+    let link = w.home.join("cfg-link");
+    symlink(&w.loc.config_dir, &link).unwrap();
+    let e = check_integrity_with(&[item(link, ExpectedType::Dir)], &private(&cfg)).unwrap_err();
+    assert!(!e.message.contains("chmod"), "{}", e.message);
 }
 
 // @spec POL-LOC-005
@@ -246,7 +374,7 @@ fn integrity_optional_items_may_be_absent_required_may_not() {
 #[test]
 fn integrity_items_cover_the_listed_files() {
     let w = World::new();
-    let bundle = PathBuf::from("/etc/airlock/bundle.toml");
+    let bundle = PathBuf::from("/etc/muzzle/bundle.toml");
     let items = integrity_items(&w.loc, Some(&bundle));
     let paths: Vec<_> = items.iter().map(|i| i.path.clone()).collect();
     for expected in [
@@ -257,7 +385,7 @@ fn integrity_items_cover_the_listed_files() {
         w.loc.config_dir.join("config.toml"),
         w.loc.state_dir.join("trust"),
         bundle.clone(),
-        PathBuf::from("/etc/airlock/bundle.toml.minisig"),
+        PathBuf::from("/etc/muzzle/bundle.toml.minisig"),
     ] {
         assert!(
             paths.contains(&expected),
@@ -290,15 +418,15 @@ fn integrity_error_names_file_observed_and_expected_values() {
 
 // @spec POL-ROOT-001
 #[test]
-fn root_is_nearest_dir_with_airlock_toml_or_git() {
+fn root_is_nearest_dir_with_muzzle_toml_or_git() {
     let w = World::new();
     let deep = w.project.join("src/a/b");
     fs::create_dir_all(&deep).unwrap();
     assert_eq!(discover_project_root(&deep, &w.home).unwrap(), w.project);
 
-    // airlock.toml in a subdirectory wins over the outer .git
+    // muzzle.toml in a subdirectory wins over the outer .git
     let sub = w.project.join("src");
-    fs::write(sub.join("airlock.toml"), "").unwrap();
+    fs::write(sub.join("muzzle.toml"), "").unwrap();
     assert_eq!(discover_project_root(&deep, &w.home).unwrap(), sub);
 }
 
@@ -316,7 +444,7 @@ fn git_file_counts_as_marker() {
 #[test]
 fn walk_stops_before_home_and_falls_back_to_cwd() {
     let w = World::new();
-    fs::write(w.home.join("airlock.toml"), "").unwrap();
+    fs::write(w.home.join("muzzle.toml"), "").unwrap();
     let plain = w.home.join("notes/today");
     fs::create_dir_all(&plain).unwrap();
     assert_eq!(discover_project_root(&plain, &w.home).unwrap(), plain);
@@ -362,13 +490,13 @@ fn xdg_trailing_slash_and_mixed_settings() {
         ("XDG_STATE_HOME", "relative"),
     ]);
     let loc = Locations::resolve(Path::new("/home/u"), &env);
-    assert_eq!(loc.config_dir, PathBuf::from("/x/cfg/airlock"));
+    assert_eq!(loc.config_dir, PathBuf::from("/x/cfg/muzzle"));
     assert_eq!(
         loc.state_dir,
-        PathBuf::from("/home/u/.local/state/airlock"),
+        PathBuf::from("/home/u/.local/state/muzzle"),
         "only the invalid one falls back"
     );
-    assert_eq!(loc.cache_dir, PathBuf::from("/home/u/.cache/airlock"));
+    assert_eq!(loc.cache_dir, PathBuf::from("/home/u/.cache/muzzle"));
 }
 
 // @spec POL-LOC-004
@@ -403,7 +531,7 @@ fn placement_equal_to_project_or_grant_and_each_dir_checked() {
     assert!(e.message.contains(w.tmp.join("c").to_str().unwrap()), "{e}");
 
     // A grant that merely shares a string prefix is not "inside".
-    let sibling = w.home.join(".config/airlock-other");
+    let sibling = w.home.join(".config/muzzle-other");
     std::fs::create_dir_all(&sibling).unwrap();
     w.loc
         .check_placement(&w.project, &w.tmp, &[sibling])
@@ -438,8 +566,14 @@ fn integrity_mode_bits_exactly() {
         (0o660, false),
     ] {
         fs::set_permissions(&cfg, fs::Permissions::from_mode(m)).unwrap();
+        // A group with other members, so the private-group rule (POL-LOC-009) doesn't apply.
+        let shared = Fake {
+            primary: Some(gid_of(&cfg)),
+            members: vec!["alice".into()],
+            others: true,
+        };
         assert_eq!(
-            check_integrity(&[item(cfg.clone(), ExpectedType::File)]).is_ok(),
+            check_integrity_with(&[item(cfg.clone(), ExpectedType::File)], &shared).is_ok(),
             ok,
             "mode {m:o}"
         );
@@ -494,10 +628,10 @@ fn integrity_error_for_symlink_names_type() {
 
 // @spec POL-ROOT-001
 #[test]
-fn nested_repo_inside_a_dir_with_airlock_toml_uses_the_repo() {
+fn nested_repo_inside_a_dir_with_muzzle_toml_uses_the_repo() {
     let w = World::new();
-    // ~/work/airlock.toml above ~/work/repo/.git must not capture the repo.
-    fs::write(w.home.join("work/airlock.toml"), "").unwrap();
+    // ~/work/muzzle.toml above ~/work/repo/.git must not capture the repo.
+    fs::write(w.home.join("work/muzzle.toml"), "").unwrap();
     assert_eq!(
         discover_project_root(&w.project, &w.home).unwrap(),
         w.project
@@ -511,7 +645,7 @@ fn nested_repo_inside_a_dir_with_airlock_toml_uses_the_repo() {
 #[test]
 fn both_markers_in_one_dir_and_cwd_is_the_root() {
     let w = World::new();
-    fs::write(w.project.join("airlock.toml"), "").unwrap();
+    fs::write(w.project.join("muzzle.toml"), "").unwrap();
     assert_eq!(
         discover_project_root(&w.project, &w.home).unwrap(),
         w.project
@@ -575,4 +709,15 @@ fn placement_inside_project_detected_case_insensitively_on_macos() {
             .spec,
         "POL-LOC-004"
     );
+}
+
+// @spec POL-LEG-004
+#[test]
+fn leg_004_airlock_toml_marks_the_root() {
+    let w = World::new();
+    let sub = w.project.join("src");
+    let deep = sub.join("a");
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(sub.join("airlock.toml"), "").unwrap();
+    assert_eq!(discover_project_root(&deep, &w.home).unwrap(), sub);
 }

@@ -19,7 +19,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  # A tag build is the signed release; `airlock version` says so (CLI-CMD-005). cross passes it
+  # A tag build is the signed release; `muzzle version` says so (CLI-CMD-005). cross passes it
   # into its build container only when listed.
   RELEASE_SIGNED: ${{ github.event_name == 'push' && '1' || '' }}
   CROSS_BUILD_ENV_PASSTHROUGH: RELEASE_SIGNED
@@ -54,23 +54,23 @@ jobs:
       - name: build (static, reproducible)
         run: |
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$PWD=/airlock --remap-path-prefix=$HOME/.cargo=/cargo"
-          cross build --release --locked --target ${{ matrix.target }} -p airlock
+          export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$PWD=/muzzle --remap-path-prefix=$HOME/.cargo=/cargo"
+          cross build --release --locked --target ${{ matrix.target }} -p muzzle
       - name: check the binary is static
         run: |
-          f=target/${{ matrix.target }}/release/airlock
+          f=target/${{ matrix.target }}/release/muzzle
           file "$f" | tee /dev/stderr | grep -E "static-pie linked|statically linked"
-      - run: cargo xtask size-check --linux target/${{ matrix.target }}/release/airlock
+      - run: cargo xtask size-check --linux target/${{ matrix.target }}/release/muzzle
       - name: debug symbols
         run: |
           d=target/${{ matrix.target }}/release
-          if [ -f "$d/airlock.dwp" ]; then cp "$d/airlock.dwp" "airlock-${{ matrix.target }}.debug"; else cp "$d/deps/airlock-"*.dwp "airlock-${{ matrix.target }}.debug" 2>/dev/null || touch "airlock-${{ matrix.target }}.debug"; fi
+          if [ -f "$d/muzzle.dwp" ]; then cp "$d/muzzle.dwp" "muzzle-${{ matrix.target }}.debug"; else cp "$d/deps/muzzle-"*.dwp "muzzle-${{ matrix.target }}.debug" 2>/dev/null || touch "muzzle-${{ matrix.target }}.debug"; fi
       - uses: actions/upload-artifact@v4
         with:
           name: bin-${{ matrix.target }}
           path: |
-            target/${{ matrix.target }}/release/airlock
-            airlock-${{ matrix.target }}.debug
+            target/${{ matrix.target }}/release/muzzle
+            muzzle-${{ matrix.target }}.debug
 
   macos:
     needs: guard
@@ -85,25 +85,25 @@ jobs:
       - name: build both architectures
         run: |
           export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
-          export RUSTFLAGS="--remap-path-prefix=$PWD=/airlock --remap-path-prefix=$HOME/.cargo=/cargo"
+          export RUSTFLAGS="--remap-path-prefix=$PWD=/muzzle --remap-path-prefix=$HOME/.cargo=/cargo"
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo build --release --locked --target "$t" -p airlock
+            cargo build --release --locked --target "$t" -p muzzle
           done
-          lipo -create -output airlock target/aarch64-apple-darwin/release/airlock target/x86_64-apple-darwin/release/airlock
-          mkdir airlock.dSYM-all
+          lipo -create -output muzzle target/aarch64-apple-darwin/release/muzzle target/x86_64-apple-darwin/release/muzzle
+          mkdir muzzle.dSYM-all
           for t in aarch64-apple-darwin x86_64-apple-darwin; do
-            cp -R "target/$t/release/airlock.dSYM" "airlock.dSYM-all/airlock-$t.dSYM"
+            cp -R "target/$t/release/muzzle.dSYM" "muzzle.dSYM-all/muzzle-$t.dSYM"
           done
-          tar -czf airlock-universal2-apple-darwin.dSYM.tar.gz airlock.dSYM-all
+          tar -czf muzzle-universal2-apple-darwin.dSYM.tar.gz muzzle.dSYM-all
       - name: only system libraries
         run: |
           # Dependency lines are indented; a universal binary has one header line per slice.
-          otool -L airlock | grep -E '^[[:space:]]' | awk '{print $1}' | tee /dev/stderr \
+          otool -L muzzle | grep -E '^[[:space:]]' | awk '{print $1}' | tee /dev/stderr \
             | grep -vE '^(/usr/lib/|/System/Library/)' && exit 1 || true
-      - run: cargo xtask size-check --universal2 airlock
+      - run: cargo xtask size-check --universal2 muzzle
       - name: ad-hoc signature (dry run)
         if: github.event_name != 'push'
-        run: codesign --sign - --force airlock && codesign --verify --strict airlock
+        run: codesign --sign - --force muzzle && codesign --verify --strict muzzle
       - name: codesign with the Developer ID Application certificate
         if: github.event_name == 'push'
         env:
@@ -123,14 +123,14 @@ jobs:
           id=$(security find-identity -v -p codesigning "$kc" | awk '/Developer ID Application/ {print $2; exit}')
           [ -n "$id" ] || { echo "no Developer ID Application identity in the certificate"; exit 1; }
           codesign --sign "$id" \
-            --options runtime --timestamp --identifier sh.airlock.airlock --force airlock
-          codesign --verify --strict --verbose=2 airlock
-          codesign -dv airlock 2>&1 | grep -qx "TeamIdentifier=$APPLE_TEAM_ID" \
+            --options runtime --timestamp --identifier sh.muzzle.muzzle --force muzzle
+          codesign --verify --strict --verbose=2 muzzle
+          codesign -dv muzzle 2>&1 | grep -qx "TeamIdentifier=$APPLE_TEAM_ID" \
             || { echo "signed with a certificate from another team"; exit 1; }
           # install.sh's macOS fallback pins this Team ID; a mismatch would reject every download.
-          pinned=$(sed -n 's/^AIRLOCK_TEAM_ID="\(.*\)"$/\1/p' install.sh)
+          pinned=$(sed -n 's/^MUZZLE_TEAM_ID="\(.*\)"$/\1/p' install.sh)
           [ "$pinned" = "$APPLE_TEAM_ID" ] \
-            || { echo "install.sh pins AIRLOCK_TEAM_ID=$pinned, but the release is signed by another team"; exit 1; }
+            || { echo "install.sh pins MUZZLE_TEAM_ID=$pinned, but the release is signed by another team"; exit 1; }
       - name: notarize and staple
         if: github.event_name == 'push'
         env:
@@ -139,17 +139,17 @@ jobs:
           APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
         run: |
           echo "$APPLE_NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
-          ditto -c -k airlock airlock.zip
-          xcrun notarytool submit airlock.zip --key "$RUNNER_TEMP/notary.p8" \
+          ditto -c -k muzzle muzzle.zip
+          xcrun notarytool submit muzzle.zip --key "$RUNNER_TEMP/notary.p8" \
             --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER" --wait
           # A bare Mach-O can't hold a ticket; stapling applies where supported, and Gatekeeper
           # checks the notarization online otherwise.
-          xcrun stapler staple airlock || true
+          xcrun stapler staple muzzle || true
           # Gatekeeper's execute assessment judges app bundles only and rejects every CLI; a
           # notarized CLI is accepted under the primary-signature context. The ticket can take a
           # moment to reach Gatekeeper's online check after notarytool reports Accepted.
           for i in 1 2 3 4 5 6; do
-            spctl --assess --type open --context context:primary-signature --verbose airlock && exit 0
+            spctl --assess --type open --context context:primary-signature --verbose muzzle && exit 0
             sleep 20
           done
           exit 1
@@ -157,8 +157,8 @@ jobs:
         with:
           name: bin-universal2-apple-darwin
           path: |
-            airlock
-            airlock-universal2-apple-darwin.dSYM.tar.gz
+            muzzle
+            muzzle-universal2-apple-darwin.dSYM.tar.gz
 
   publish:
     needs: [linux, macos]
@@ -193,14 +193,14 @@ jobs:
           mkdir out
           for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl universal2-apple-darwin; do
             s=$(mktemp -d)
-            if [ "$t" = universal2-apple-darwin ]; then cp dist/bin-$t/airlock "$s/"; else cp dist/bin-$t/target/$t/release/airlock "$s/"; fi
-            chmod 755 "$s/airlock"
+            if [ "$t" = universal2-apple-darwin ]; then cp dist/bin-$t/muzzle "$s/"; else cp dist/bin-$t/target/$t/release/muzzle "$s/"; fi
+            chmod 755 "$s/muzzle"
             cp LICENSE NOTICE THIRD_PARTY_LICENSES.html "$s/"
             tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
-              -czf "out/airlock-$t.tar.gz" -C "$s" .
+              -czf "out/muzzle-$t.tar.gz" -C "$s" .
           done
-          cp dist/bin-*/airlock-*.debug out/ 2>/dev/null || true
-          cp dist/bin-universal2-apple-darwin/airlock-universal2-apple-darwin.dSYM.tar.gz out/
+          cp dist/bin-*/muzzle-*.debug out/ 2>/dev/null || true
+          cp dist/bin-universal2-apple-darwin/muzzle-universal2-apple-darwin.dSYM.tar.gz out/
           # Served at releases/latest/download/install.sh (REL-INST-008).
           cp install.sh out/
           # .deb and .rpm from the same binaries (REL-INST-009..011). A dry run has no tag, so
@@ -208,8 +208,8 @@ jobs:
           tag=$GITHUB_REF_NAME
           case $tag in v[0-9]*) ;; *) tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1) ;; esac
           sh packaging/build-packages.sh "$tag" \
-            dist/bin-x86_64-unknown-linux-musl/target/x86_64-unknown-linux-musl/release/airlock \
-            dist/bin-aarch64-unknown-linux-musl/target/aarch64-unknown-linux-musl/release/airlock \
+            dist/bin-x86_64-unknown-linux-musl/target/x86_64-unknown-linux-musl/release/muzzle \
+            dist/bin-aarch64-unknown-linux-musl/target/aarch64-unknown-linux-musl/release/muzzle \
             out
           (cd out && sha256sum * > SHA256SUMS)
       - name: upload the archives
@@ -226,7 +226,7 @@ jobs:
           sudo apt-get install -y minisign
           echo "$MINISIGN_KEY" > "$RUNNER_TEMP/minisign.key"
           for f in out/*; do
-            echo "$MINISIGN_PASSWORD" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m "$f" -t "airlock ${GITHUB_REF_NAME} $(basename "$f")"
+            echo "$MINISIGN_PASSWORD" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m "$f" -t "muzzle ${GITHUB_REF_NAME} $(basename "$f")"
           done
           ls out/SHA256SUMS out/SHA256SUMS.minisig out/*.tar.gz.minisig
       - name: provenance attestation
@@ -242,24 +242,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md out/*
-      - name: update the Homebrew tap (airlock-sh/homebrew-tap)
+      - name: update the Homebrew tap (muzzle-sh/homebrew-tap)
         if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.TAP_TOKEN }}
         run: |
           v=${GITHUB_REF_NAME#v}
           sed -e "s/@VERSION@/$v/g" \
-              -e "s/@SHA_MAC@/$(grep ' airlock-universal2-apple-darwin.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
-              -e "s/@SHA_LINUX_X86_64@/$(grep ' airlock-x86_64-unknown-linux-musl.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
-              -e "s/@SHA_LINUX_AARCH64@/$(grep ' airlock-aarch64-unknown-linux-musl.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
-              packaging/homebrew/airlock.rb > airlock.rb
-          gh repo clone airlock-sh/homebrew-tap tap
+              -e "s/@SHA_MAC@/$(grep ' muzzle-universal2-apple-darwin.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
+              -e "s/@SHA_LINUX_X86_64@/$(grep ' muzzle-x86_64-unknown-linux-musl.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
+              -e "s/@SHA_LINUX_AARCH64@/$(grep ' muzzle-aarch64-unknown-linux-musl.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
+              packaging/homebrew/muzzle.rb > muzzle.rb
+          gh repo clone muzzle-sh/homebrew-tap tap
           # Let plain `git push` use the tap token too (gh only authenticates its own calls).
           gh auth setup-git
-          mkdir -p tap/Formula && cp airlock.rb tap/Formula/airlock.rb
-          cd tap && git checkout -b "airlock-$v" && git add Formula/airlock.rb \
-            && git -c user.name=hmalladi3 -c user.email=hmalladi3@users.noreply.github.com commit -m "airlock $v" \
-            && git push origin "airlock-$v" && gh pr create --fill
+          mkdir -p tap/Formula && cp muzzle.rb tap/Formula/muzzle.rb
+          cd tap && git checkout -b "muzzle-$v" && git add Formula/muzzle.rb \
+            && git -c user.name=hmalladi3 -c user.email=hmalladi3@users.noreply.github.com commit -m "muzzle $v" \
+            && git push origin "muzzle-$v" && gh pr create --fill
 
   # After publishing: install the release with install.sh and run a smoke session.
   smoke:
@@ -284,11 +284,11 @@ jobs:
       - if: matrix.install
         run: sh install.sh --version "$GITHUB_REF_NAME"
       - if: matrix.install
-        run: ~/.local/bin/airlock version
+        run: ~/.local/bin/muzzle version
       - if: matrix.install
-        run: ~/.local/bin/airlock doctor
+        run: ~/.local/bin/muzzle doctor
       - if: matrix.install
-        run: cd "$(mktemp -d)" && ~/.local/bin/airlock run --non-interactive -- /bin/sh -c 'echo inside airlock'
+        run: cd "$(mktemp -d)" && ~/.local/bin/muzzle run --non-interactive -- /bin/sh -c 'echo inside muzzle'
       - name: install the published ${{ matrix.package }}
         if: matrix.package
         env:
@@ -305,12 +305,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { runner: ubuntu-24.04, archive: airlock-x86_64-unknown-linux-musl.tar.gz }
-          - { runner: ubuntu-22.04, archive: airlock-x86_64-unknown-linux-musl.tar.gz }
-          - { runner: ubuntu-24.04-arm, archive: airlock-aarch64-unknown-linux-musl.tar.gz }
-          - { runner: macos-26, archive: airlock-universal2-apple-darwin.tar.gz }
-          - { runner: macos-15, archive: airlock-universal2-apple-darwin.tar.gz }
-          - { runner: macos-15-intel, archive: airlock-universal2-apple-darwin.tar.gz }
+          - { runner: ubuntu-24.04, archive: muzzle-x86_64-unknown-linux-musl.tar.gz }
+          - { runner: ubuntu-22.04, archive: muzzle-x86_64-unknown-linux-musl.tar.gz }
+          - { runner: ubuntu-24.04-arm, archive: muzzle-aarch64-unknown-linux-musl.tar.gz }
+          - { runner: macos-26, archive: muzzle-universal2-apple-darwin.tar.gz }
+          - { runner: macos-15, archive: muzzle-universal2-apple-darwin.tar.gz }
+          - { runner: macos-15-intel, archive: muzzle-universal2-apple-darwin.tar.gz }
           # The .deb and .rpm (REL-CI-007).
           - { runner: ubuntu-24.04, package: deb }
           - { runner: ubuntu-24.04-arm, package: deb }
@@ -333,6 +333,6 @@ jobs:
           cd dist
           grep " ${{ matrix.archive }}$" SHA256SUMS | (command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -)
           mkdir bin && tar -xzf "${{ matrix.archive }}" -C bin
-          bin/airlock version
-          bin/airlock doctor
-          cd "$(mktemp -d)" && "$GITHUB_WORKSPACE/dist/bin/airlock" run --non-interactive -- /bin/sh -c 'echo inside airlock'
+          bin/muzzle version
+          bin/muzzle doctor
+          cd "$(mktemp -d)" && "$GITHUB_WORKSPACE/dist/bin/muzzle" run --non-interactive -- /bin/sh -c 'echo inside muzzle'

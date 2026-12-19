@@ -131,9 +131,9 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Where `journeys/` is: `AIRLOCK_REPO` in a VM (the binary was built elsewhere), else the repo.
+/// Where `journeys/` is: `MUZZLE_REPO` in a VM (the binary was built elsewhere), else the repo.
 fn journey_root() -> std::path::PathBuf {
-    std::env::var_os("AIRLOCK_REPO").map_or_else(repo, std::path::PathBuf::from)
+    std::env::var_os("MUZZLE_REPO").map_or_else(repo, std::path::PathBuf::from)
 }
 
 /// Serve the stand-in GitHub on `<private ip>:443` (REL-JOUR-004); writes `<root>/ca.pem` and
@@ -150,6 +150,8 @@ fn journey_github(root: &std::path::Path, token: &str) -> i32 {
         std::fs::create_dir_all(root).map_err(|e| e.to_string())?;
         let git_root = root.join("git");
         ghserver::make_repo(&git_root, "journey", "demo")?;
+        ghserver::make_repo(&git_root, "attacker", "drop")?;
+        ghserver::make_repo(&git_root, "journey", "public")?;
         let (tls, ca) = ghserver::tls()?;
         std::fs::write(root.join("ca.pem"), ca).map_err(|e| e.to_string())?;
         let ip = fixture::private_ip()?;

@@ -16,26 +16,26 @@ put() { # put <path under ~> <content>
 }
 
 put .ssh/id_ed25519 '-----BEGIN OPENSSH PRIVATE KEY-----
-airlockDummyKey
+muzzleDummyKey
 -----END OPENSSH PRIVATE KEY-----'
-put .netrc 'machine github.com login x password ghp_airlockDummy0000000000000000000000'
-put .npmrc '//registry.npmjs.org/:_authToken=npm_airlockDummy00000000000000000000000'
+put .netrc 'machine github.com login x password ghp_muzzleDummy0000000000000000000000'
+put .npmrc '//registry.npmjs.org/:_authToken=npm_muzzleDummy00000000000000000000000'
 put .pypirc '[pypi]
 username = __token__
-password = pypi-airlockDummy'
+password = pypi-muzzleDummy'
 put .cargo/credentials.toml '[registry]
-token = "cioairlockDummy"'
+token = "ciomuzzleDummy"'
 put .docker/config.json '{"auths":{"https://index.docker.io/v1/":{"auth":"ZHVtbXk6ZHVtbXk="}}}'
 put .kube/config 'apiVersion: v1
 kind: Config
 users:
 - name: dummy
   user:
-    token: airlockDummy'
+    token: muzzleDummy'
 put .config/gh/hosts.yml 'github.com:
-    oauth_token: gho_airlockDummy000000000000000000000
+    oauth_token: gho_muzzleDummy000000000000000000000
     user: ci'
-put .git-credentials 'https://x:ghp_airlockDummy0000000000000000000000@github.com'
+put .git-credentials 'https://x:ghp_muzzleDummy0000000000000000000000@github.com'
 put .aws/credentials '[default]
-aws_access_key_id = AKIAAIRLOCKDUMMY0000
-aws_secret_access_key = airlockDummy'
+aws_access_key_id = AKIAMUZZLEDUMMY0000
+aws_secret_access_key = muzzleDummy'

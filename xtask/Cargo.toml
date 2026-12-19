@@ -1,6 +1,6 @@
 [package]
 name = "xtask"
-description = "airlock release and CI checks: spec citations, binary size, bench bars, compat report"
+description = "muzzle release and CI checks: spec citations, binary size, bench bars, compat report"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -13,7 +13,7 @@ Terms used throughout:
 ## Credential Model
 
 - [x] **CRED-MOD-001**: The system shall accept `[[credentials]]` entries with `name`, `source`, `placeholder_env`, `prefix`, `destinations` and `inject`, where each `destinations` element is a host pattern string or a table with `host` and optional `inject` and `git_inject`.
-- [x] **CRED-MOD-002**: The system shall add every active credential's destination hosts to `network.allow`, and list them with their credential name in `policy.loaded`, in `airlock policy explain`, and in the startup line.
+- [x] **CRED-MOD-002**: The system shall add every active credential's destination hosts to `network.allow`, and list them with their credential name in `policy.loaded`, in `muzzle policy explain`, and in the startup line.
 - [x] **CRED-MOD-003**: If more than one active credential defines `inject` or `git_inject` applicable to the same host, then the system shall abort session start with an error naming both credentials.
 - [x] **CRED-MOD-004**: The system shall reject a `prefix` longer than 16 characters or containing characters outside `[A-Za-z0-9_-]`.
 
@@ -34,14 +34,14 @@ Terms used throughout:
 
 ## Sources
 
-- [x] **CRED-SRC-001**: The system shall read `env:` sources from airlock's launching environment at session start.
+- [x] **CRED-SRC-001**: The system shall read `env:` sources from muzzle's launching environment at session start.
 - [x] **CRED-SRC-002**: If a `file:` source path is relative, lies inside a `read` or `write` grant, is not owned by the current uid, is group- or world-readable, or is a symlink, then the system shall abort session start with an error naming the path and the failed check.
 - [x] **CRED-SRC-003**: The system shall read `file:` and `os-store:` sources on first use, on a dedicated resolver thread, and never on a proxy worker thread.
 - [x] **CRED-SRC-004**: While a credential's resolution is in progress, the system shall make requests that need it wait for at most 30 s. If the wait expires, then the system shall deny those requests with `credential_unavailable`, and let the resolution continue for later requests.
 - [x] **CRED-SRC-005**: The system shall resolve `os-store:<service>/<account>` from a Keychain generic-password item on macOS, and from the Secret Service (`org.freedesktop.secrets`) by `service` and `account` attributes on Linux.
 - [x] **CRED-SRC-006**: When reading a `file:` source, the system shall strip one trailing LF or CRLF.
 - [x] **CRED-SRC-007**: If a resolved value is shorter than 8 bytes or contains a byte in `0x00`–`0x1F` or `0x7F`, then the system shall treat the credential as unavailable with reason `invalid_value`.
-- [x] **CRED-SRC-008**: If a credential's source is missing, empty, unreadable or invalid, or the OS store refuses access, then the system shall treat the credential as unavailable for the rest of the session, deny every request needing it with `403` reason `credential_unavailable` and a body ending `run airlock doctor at a terminal to see why`, and record `cred.withheld` once for that credential.
+- [x] **CRED-SRC-008**: If a credential's source is missing, empty, unreadable or invalid, or the OS store refuses access, then the system shall treat the credential as unavailable for the rest of the session, deny every request needing it with `403` reason `credential_unavailable` and a body ending `run muzzle doctor at a terminal to see why`, and record `cred.withheld` once for that credential.
 - [x] **CRED-SRC-009**: The system shall hold real values in buffers zeroed on drop, lock them in memory where `RLIMIT_MEMLOCK` allows, and on macOS set `RLIMIT_CORE` to 0.
 
 ## Agent Environment
@@ -57,20 +57,20 @@ Terms used throughout:
   It shall not match `SSH_AUTH_SOCK`, `XAUTHORITY`, `GPG_AGENT_INFO` or `AUTH_SOCK`.
 - [x] **CRED-ENV-005**: The system shall set each `placeholder_env` variable of each active credential to that credential's placeholder in the agent's environment.
 - [x] **CRED-ENV-006**: When variables were removed by CRED-ENV-003 without a credential binding, the system shall print one stderr line naming them and `[env] pass`.
-- [x] **CRED-ENV-007**: Before spawning any process, and while airlock is single-threaded, the system shall overwrite with zero bytes, in place in airlock's original environment block, the value of every variable removed by CRED-ENV-001 to CRED-ENV-003. It shall not use environment setters that copy the block.
+- [x] **CRED-ENV-007**: Before spawning any process, and while muzzle is single-threaded, the system shall overwrite with zero bytes, in place in muzzle's original environment block, the value of every variable removed by CRED-ENV-001 to CRED-ENV-003. It shall not use environment setters that copy the block.
 
 ## Placeholders
 
-- [x] **CRED-PH-001**: The system shall form each credential's placeholder as `<prefix>airlock_<name>_<s>`, where `<s>` is the first 128 bits of HMAC-SHA256 over the credential name, keyed with the user's placeholder key, encoded as 22 base62 characters.
+- [x] **CRED-PH-001**: The system shall form each credential's placeholder as `<prefix>muzzle_<name>_<s>`, where `<s>` is the first 128 bits of HMAC-SHA256 over the credential name, keyed with the user's placeholder key, encoded as 22 base62 characters.
 - [x] **CRED-PH-002**: When no placeholder key exists, the system shall create a 256-bit random key at `<state dir>/cred/placeholder.key` with mode `0600`.
-- [x] **CRED-PH-003**: When `airlock secret reset-placeholders` runs, the system shall replace the placeholder key with a new random key.
+- [x] **CRED-PH-003**: When `muzzle secret reset-placeholders` runs, the system shall replace the placeholder key with a new random key.
 
 ## Foreign-Credential Check
 
 - [x] **CRED-CHK-001**: The system shall run the foreign-credential check on each intercepted request before GATE evaluates it.
 - [x] **CRED-CHK-002**: If a request to an auth-guarded host has an auth-carrying field whose value does not contain the placeholder of a credential bound to that host, then the system shall deny it with `403` reason `foreign_credential`, record `cred.withheld` with that reason, and notify GATE.
 - [x] **CRED-CHK-003**: When a request to a host that is not auth-guarded contains an active credential's placeholder in a header, the URL, or a buffered body, the system shall forward it without substitution, record `cred.withheld` with reason `destination_mismatch`, and notify GATE.
-- [x] **CRED-CHK-004**: The `403` body of a `foreign_credential` denial shall name the credential bound to the host and its source, and state how to use a different credential. When the host is `api.anthropic.com` and the bound credential is the `anthropic` catalog entry, the body shall state that `ANTHROPIC_API_KEY` is bound so subscription OAuth was blocked, and that unsetting `ANTHROPIC_API_KEY`, or running `claude setup-token` then `airlock secret set claude-oauth`, restores subscription use.
+- [x] **CRED-CHK-004**: The `403` body of a `foreign_credential` denial shall name the credential bound to the host and its source, and state how to use a different credential. When the host is `api.anthropic.com` and the bound credential is the `anthropic` catalog entry, the body shall state that `ANTHROPIC_API_KEY` is bound so subscription OAuth was blocked, and that unsetting `ANTHROPIC_API_KEY`, or running `claude setup-token` then `muzzle secret set claude-oauth`, restores subscription use.
 - [x] **CRED-CHK-005**: The system shall report every host with `foreign_credential` denials, and the hint from CRED-CHK-004, to the CLI's session-end summary.
 
 ## Substitution and Injection
@@ -88,7 +88,7 @@ Terms used throughout:
 ## Response Scrubbing
 
 - [x] **CRED-SCR-001**: In responses from a host with a bound credential, the system shall replace each occurrence of that host's real values, in every AUD-SCRUB-002 form, with the credential's placeholder.
-- [x] **CRED-SCR-002**: In responses from a host with a bound credential, the system shall replace each match of an audit token pattern (AUD-SCRUB-005) with `airlock_redacted_<kind>`.
+- [x] **CRED-SCR-002**: In responses from a host with a bound credential, the system shall replace each match of an audit token pattern (AUD-SCRUB-005) with `muzzle_redacted_<kind>`.
 - [x] **CRED-SCR-003**: The system shall apply CRED-SCR-001 and CRED-SCR-002 to response header values, bodies, trailers, and server-to-client WebSocket data messages, and shall copy client-to-server WebSocket frames unchanged.
 - [x] **CRED-SCR-004**: While scrubbing a stream, the system shall hold back only the bytes of a partial match in progress, never more than the longest pattern's length, and shall forward all other bytes without delay.
 - [x] **CRED-SCR-005**: When scrubbing a response with a body, the system shall remove `Content-Length`, use chunked encoding for HTTP/1.1 clients and close-delimited bodies for HTTP/1.0 clients, and send no length on HTTP/2. It shall leave responses to `HEAD` and `204`/`304` responses unchanged.
@@ -101,7 +101,7 @@ Terms used throughout:
 
 ## Exposure Warnings
 
-- [x] **CRED-WARN-001**: On macOS, for each active `env:` credential, the system shall emit a warning notice to the CLI (CLI-OUT-002) naming the variable, stating that sandboxed processes can read the launching shell's environment, and naming `airlock secret set <name>`.
-- [x] **CRED-WARN-002**: On macOS, after resolving a `file:` or `os-store:` credential, the system shall check the environment of each of airlock's ancestor processes up to launchd for the real value, and emit a warning notice to the CLI naming the process if found.
-- [x] **CRED-WARN-003**: When the resolved policy grants read access to an existing `~/.claude/.credentials.json` or `~/.codex/auth.json`, the system shall emit a warning notice to the CLI that the agent can read its own login token and that airlock does not protect it in v1.
+- [x] **CRED-WARN-001**: On macOS, for each active `env:` credential, the system shall emit a warning notice to the CLI (CLI-OUT-002) naming the variable, stating that sandboxed processes can read the launching shell's environment, and naming `muzzle secret set <name>`.
+- [x] **CRED-WARN-002**: On macOS, after resolving a `file:` or `os-store:` credential, the system shall check the environment of each of muzzle's ancestor processes up to launchd for the real value, and emit a warning notice to the CLI naming the process if found.
+- [x] **CRED-WARN-003**: When the resolved policy grants read access to an existing `~/.claude/.credentials.json` or `~/.codex/auth.json`, the system shall emit a warning notice to the CLI that the agent can read its own login token and that muzzle does not protect it in v1.
 - [x] **CRED-WARN-004**: The system shall emit each exposure warning at most once per session, after spawning the agent, and record it in `sandbox.applied` with credential names and file paths only. It shall not emit a warning whose `[warnings]` flag (`env_credential`, `ancestor_env`, `agent_credential_files`) is `false`.

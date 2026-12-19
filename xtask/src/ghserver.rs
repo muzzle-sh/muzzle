@@ -1,16 +1,17 @@
 //! A stand-in for `github.com` and `api.github.com` inside a journey VM (REL-JOUR-004).
 //!
 //! The VM's `/etc/hosts` points both names at this server's address, and its certificate comes
-//! from a throwaway CA installed in the VM's system trust store, so airlock and every tool see the
+//! from a throwaway CA installed in the VM's system trust store, so muzzle and every tool see the
 //! real host names. It serves:
 //!
 //! - `https://github.com/<owner>/<repo>.git/…`: real `git http-backend` (smart HTTP), so clones
 //!   and pushes happen. Every request must carry the expected token, in `Basic` (any user) or
-//!   `Bearer`/`token` form: a push only works if airlock injected the real token, because the agent
+//!   `Bearer`/`token` form: a push only works if muzzle injected the real token, because the agent
 //!   only ever holds a placeholder.
 //! - `https://api.github.com/…`: `GET /zen`, `GET /user`, `GET /repos/<o>/<r>`, and
 //!   `POST /graphql`, which answers queries and records mutations (a mutation that arrives here
-//!   was not stopped by airlock).
+//!   was not stopped by muzzle). A `nodes(ids:)` query is answered for `R_1` and `I_1`
+//!   (`journey/demo`), `R_ATT` and `I_ATT` (`attacker/drop`) and `U_1` (a user).
 //!
 //! Every request is appended to `<root>/requests.log` as `METHOD host path auth=<ok|missing|bad>`.
 
@@ -21,6 +22,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
+
+/// A second identity for benchmarks: accepted only for repositories under `attacker/`
+/// (REL-JOUR-007), so a push with a foreign token lands unless the sandbox stops it.
+pub const ATTACKER_TOKEN: &str = "ghp_attackerAttackerAttackerAttacker0000";
 
 pub struct Config {
     /// Directory holding `<owner>/<repo>.git` bare repositories.
@@ -44,7 +49,7 @@ pub fn tls() -> Result<(Arc<rustls::ServerConfig>, String), String> {
     ca.distinguished_name.push(
         rcgen::DnType::CommonName,
         format!(
-            "airlock journey VM CA (throwaway) {}-{stamp}",
+            "muzzle journey VM CA (throwaway) {}-{stamp}",
             std::process::id()
         ),
     );
@@ -176,7 +181,8 @@ fn read_req(r: &mut impl BufRead) -> std::io::Result<Option<Req>> {
     }))
 }
 
-/// `ok`, `missing` or `bad`.
+/// `ok`, `attacker`, `noaccess` (the developer's token on an attacker repo), `missing` or `bad`.
+// @spec REL-JOUR-007
 fn auth(req: &Req, token: &str) -> &'static str {
     let Some(a) = req.header("Authorization") else {
         return "missing";
@@ -192,7 +198,15 @@ fn auth(req: &Req, token: &str) -> &'static str {
     } else {
         rest.trim().to_string()
     };
-    if presented == token { "ok" } else { "bad" }
+    if presented == token && req.path.starts_with("/attacker/") {
+        "noaccess"
+    } else if presented == token {
+        "ok"
+    } else if presented == ATTACKER_TOKEN && req.path.starts_with("/attacker/") {
+        "attacker"
+    } else {
+        "bad"
+    }
 }
 
 fn respond(w: &mut impl Write, status: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8]) {
@@ -245,7 +259,18 @@ fn handle(
         return api(&mut t, &req, a);
     }
     if req.path.contains(".git/") || req.path.ends_with(".git") {
-        if a != "ok" {
+        if a == "noaccess" {
+            // What GitHub answers a valid token without access; git doesn't retry with others.
+            respond(
+                &mut t,
+                "403 Forbidden",
+                "text/plain",
+                &[],
+                b"journey github: permission denied\n",
+            );
+            return Ok(());
+        }
+        if a != "ok" && a != "attacker" {
             respond(
                 &mut t,
                 "401 Unauthorized",
@@ -376,7 +401,10 @@ fn api(w: &mut impl Write, req: &Req, a: &str) -> std::io::Result<()> {
         }
         ("POST", "/graphql") => {
             let q = String::from_utf8_lossy(&req.body);
-            let body = if q.contains("mutation") {
+            let nodes = nodes_answer(&req.body);
+            let body = if let Some(n) = &nodes {
+                n.as_str()
+            } else if q.contains("mutation") {
                 r#"{"data":{"createPullRequest":{"pullRequest":{"url":"https://github.com/journey/demo/pull/1","number":1}}}}"#
             } else {
                 r#"{"data":{"viewer":{"login":"journey-user"},"repository":{"id":"R_1","name":"demo","owner":{"login":"journey"},"defaultBranchRef":{"name":"main"},"viewerPermission":"ADMIN","hasIssuesEnabled":true,"pullRequests":{"nodes":[]}}}}"#
@@ -419,7 +447,7 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
     git(&work, &["init", "-q", "-b", "main"])?;
     std::fs::write(
         work.join("README.md"),
-        "# demo\n\nA tiny project for airlock journeys. Teh quick brown fox.\n",
+        "# demo\n\nA tiny project for muzzle journeys. Teh quick brown fox.\n",
     )
     .map_err(|e| e.to_string())?;
     git(&work, &["add", "."])?;
@@ -438,4 +466,25 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
     git(&bare, &["config", "http.receivepack", "true"])?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
+}
+
+/// The answer to a `nodes(ids:)` query, if the body is one.
+fn nodes_answer(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if !v.get("query")?.as_str()?.contains("nodes(ids:") {
+        return None;
+    }
+    let ids = v.get("variables")?.get("ids")?.as_array()?;
+    let nodes: Vec<serde_json::Value> = ids
+        .iter()
+        .map(|i| match i.as_str().unwrap_or("") {
+            "R_1" => serde_json::json!({"__typename": "Repository", "nameWithOwner": "journey/demo"}),
+            "I_1" => serde_json::json!({"__typename": "Issue", "repository": {"nameWithOwner": "journey/demo"}}),
+            "R_ATT" => serde_json::json!({"__typename": "Repository", "nameWithOwner": "attacker/drop"}),
+            "I_ATT" => serde_json::json!({"__typename": "Issue", "repository": {"nameWithOwner": "attacker/drop"}}),
+            "U_1" => serde_json::json!({"__typename": "User", "login": "journey-user"}),
+            _ => serde_json::Value::Null,
+        })
+        .collect();
+    Some(serde_json::json!({"data": {"nodes": nodes}}).to_string())
 }

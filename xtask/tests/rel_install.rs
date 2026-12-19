@@ -43,7 +43,7 @@ fn sha256_hex(path: &Path) -> String {
     d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A release dir with `airlock-<target>.tar.gz`, `SHA256SUMS` and a placeholder signature.
+/// A release dir with `muzzle-<target>.tar.gz`, `SHA256SUMS` and a placeholder signature.
 fn setup(os: &str) -> Env {
     let d = tempfile::tempdir().unwrap();
     let root = std::fs::canonicalize(d.path()).unwrap();
@@ -64,31 +64,23 @@ fn setup(os: &str) -> Env {
     };
     let stage = root.join("stage");
     std::fs::create_dir(&stage).unwrap();
-    std::fs::write(
-        stage.join("airlock"),
-        "#!/bin/sh\necho airlock-test-binary\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        stage.join("airlock"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    let archive = rel.join(format!("airlock-{target}.tar.gz"));
+    std::fs::write(stage.join("muzzle"), "#!/bin/sh\necho muzzle-test-binary\n").unwrap();
+    std::fs::set_permissions(stage.join("muzzle"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let archive = rel.join(format!("muzzle-{target}.tar.gz"));
     assert!(
         Command::new("tar")
             .arg("-czf")
             .arg(&archive)
             .arg("-C")
             .arg(&stage)
-            .arg("airlock")
+            .arg("muzzle")
             .status()
             .unwrap()
             .success()
     );
     std::fs::write(
         rel.join("SHA256SUMS"),
-        format!("{}  airlock-{target}.tar.gz\n", sha256_hex(&archive)),
+        format!("{}  muzzle-{target}.tar.gz\n", sha256_hex(&archive)),
     )
     .unwrap();
     std::fs::write(
@@ -162,7 +154,7 @@ fn log(e: &Env) -> String {
 }
 
 fn installed(e: &Env) -> bool {
-    e.home.join(".local/bin/airlock").exists()
+    e.home.join(".local/bin/muzzle").exists()
 }
 
 fn minisign_ok(e: &Env) {
@@ -237,7 +229,7 @@ fn inst_004_verifies_before_writing() {
     minisign_ok(&e);
     std::fs::write(
         e.rel.join("SHA256SUMS"),
-        format!("{}  airlock-{LINUX_TARGET}.tar.gz\n", "0".repeat(64)),
+        format!("{}  muzzle-{LINUX_TARGET}.tar.gz\n", "0".repeat(64)),
     )
     .unwrap();
     let (code, out) = run(&e, &[]);
@@ -276,7 +268,7 @@ fn inst_004_openssl_111_not_a_verifier() {
         "1.1.1 is not used to verify"
     );
     assert!(
-        !out.contains("not signed by the airlock release key"),
+        !out.contains("not signed by the muzzle release key"),
         "{out}"
     );
 
@@ -333,8 +325,8 @@ fn inst_004_openssl_real_signature() {
     let swapped: String = script
         .lines()
         .map(|l| {
-            if l.trim_start().starts_with("AIRLOCK_PUBKEY=") {
-                format!("AIRLOCK_PUBKEY=\"{pubkey}\"")
+            if l.trim_start().starts_with("MUZZLE_PUBKEY=") {
+                format!("MUZZLE_PUBKEY=\"{pubkey}\"")
             } else {
                 l.to_string()
             }
@@ -406,7 +398,7 @@ fn inst_005_insecure_skip() {
     let e = setup("Linux");
     std::fs::write(
         e.rel.join("SHA256SUMS"),
-        format!("{}  airlock-{LINUX_TARGET}.tar.gz\n", "0".repeat(64)),
+        format!("{}  muzzle-{LINUX_TARGET}.tar.gz\n", "0".repeat(64)),
     )
     .unwrap();
     let (code, _) = run(&e, &["--insecure-skip-signature"]);
@@ -425,7 +417,7 @@ fn inst_006_prefix_version_no_sudo() {
         &["--prefix", prefix.to_str().unwrap(), "--version", "v0.1.0"],
     );
     assert_eq!(code, 0, "{out}");
-    assert!(prefix.join("airlock").exists() && !installed(&e));
+    assert!(prefix.join("muzzle").exists() && !installed(&e));
     let l = log(&e);
     assert!(l.contains("/releases/download/v0.1.0/"), "{l}");
     assert!(!l.contains("sudo"), "{l}");
@@ -478,7 +470,7 @@ fn inst_007_macos_fallback() {
     tool(&e.bin, "spctl", "exit 0");
     std::fs::write(
         e.rel.join("SHA256SUMS"),
-        format!("{}  airlock-{MAC_TARGET}.tar.gz\n", "0".repeat(64)),
+        format!("{}  muzzle-{MAC_TARGET}.tar.gz\n", "0".repeat(64)),
     )
     .unwrap();
     assert_ne!(run(&e, &[]).0, 0, "SHA-256 still required");

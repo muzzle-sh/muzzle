@@ -5,6 +5,79 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-19
+
+airlock is now **muzzle**. Same tool, new name: the binary is `muzzle`, the project file is
+`muzzle.toml`, and everything lives at `github.com/muzzle-sh/muzzle`.
+
+### Upgrading from airlock 0.1.x
+
+1. Install muzzle: `brew install muzzle-sh/tap/muzzle` (always the full name: Homebrew also has an
+   unrelated `muzzle` app).
+2. Rename each project's `airlock.toml` to `muzzle.toml`, then run `muzzle policy trust` once in
+   that project. muzzle refuses to run while only `airlock.toml` is there, so a project never runs
+   without its rules.
+3. If you had a user config, move `~/.config/airlock/config.toml` to `~/.config/muzzle/config.toml`
+   (muzzle refuses to run until you do).
+4. Store each key again with `muzzle secret set <name>` (`github`, `anthropic`, …), and the
+   Claude sign-in with `muzzle setup`. This rebinds your config to the muzzle copy. A config that
+   still says `source = "os-store:airlock/<name>"` keeps working, but on macOS it asks for your
+   password every session, because airlock's Keychain items only trust the airlock binary.
+5. macOS: run `muzzle trust install` if you use `gh` or `go`, then remove the old certificate with
+   `airlock trust uninstall` before uninstalling airlock (`brew uninstall airlock-sh/tap/airlock`).
+
+muzzle seals the old `~/.config/airlock`, `~/.local/state/airlock` and `~/.cache/airlock` from
+agents, so the old CA key and audit logs stay out of reach until you delete them.
+
+### Added
+
+- The `registries` preset: package downloads from npm, yarn, PyPI, crates.io and the Go proxy,
+  network only. It applies with the agent preset, so installs don't prompt; `muzzle init` writes
+  it into `extends`, and deleting it there makes every registry ask again. Publishing stays gated.
+- A push to a repository that isn't one of the project's git remotes asks first, and is denied
+  when unattended: an agent can no longer copy the code to another repo the token can write.
+  Remotes are read when the session starts; approving for the session covers that repo.
+  `[gating] push_repos` lists more repos that may be pushed to without asking.
+- REST writes (`POST`, `PATCH`, `PUT`) on `api.github.com/repos/{owner}/{repo}` of a repository
+  that isn't one of the project's ask first (`github-rest-foreign-write`), so an issue or comment
+  on someone else's repo can't carry data out.
+
+### Fixed
+
+- On Ubuntu and other systems that give each user a private group and a `0002` umask, muzzle
+  starts with a config folder or file you created yourself; it was refused as group-writable.
+  A group anyone else belongs to is still refused, and the error now gives the `chmod` that fixes it.
+- On macOS, python.org's Python (`/usr/local/bin/python3`) runs in a session; it was refused
+  with "Operation not permitted". The fix grants `/Library/Frameworks` read and run.
+- The agent can reach the dev servers it starts (`uvicorn`, `vite`, `npm run dev`) at `localhost`
+  without listing their ports. muzzle checks at connect time that the listener belongs to the
+  session, so services already running on your machine stay out of reach. On macOS this works for
+  clients that honor `HTTP_PROXY`; Go's `net/http` still needs `network.loopback_ports`.
+- The session summary lists loopback refusals with the `network.loopback_ports` fix, instead of
+  suggesting `network.allow`.
+
+### Changed
+
+- Hosts no preset, credential or `network.allow` lists are refused at once, with a short notice
+  at your terminal, instead of prompting: the agent keeps working and you aren't interrupted. The
+  session summary lists them. Set `network.unknown = "prompt"` in your user config to be asked
+  again; a project file can't set it.
+- Routine GitHub work on the project's own repositories no longer asks: `gh pr create`, editing
+  pull requests, reviews, comments, issues, labels, assignees and reactions. muzzle looks up which
+  repository each object in a GraphQL mutation belongs to, through its own proxy with the
+  session's token. Merges, closes, other repositories and anything it can't place still ask.
+- `muzzle init` ends by saying to commit `muzzle.toml` (it holds no secrets) and where personal
+  changes go.
+- The startup line lists every applied preset (`presets claude-code, registries`), not just the
+  first.
+
+### Known limitations
+
+- On macOS, Go programs using `net/http` never send loopback requests through the proxy, so the
+  dev-server change doesn't reach them: list the port in `network.loopback_ports`. A refusal there
+  is silent.
+- Node's `fetch` reports a refused loopback port as a generic error instead of muzzle's message.
+
 ## [0.1.1] - 2026-12-17
 
 ### Fixed
@@ -30,5 +103,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `airlock init`, `secret`, `trust`, `policy`, `sessions`, `replay`, `verify`, `export`,
   `guard review`, `doctor`, `completions`, `version`.
 
-[0.1.1]: https://github.com/airlock-sh/airlock/releases/tag/v0.1.1
-[0.1.0]: https://github.com/airlock-sh/airlock/releases/tag/v0.1.0
+[0.1.2]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.2
+[0.1.1]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.1
+[0.1.0]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.0

@@ -1,10 +1,10 @@
-# airlock Individual Contributor License Agreement
+# muzzle Individual Contributor License Agreement
 
-Thank you for your interest in contributing to airlock. To clarify the intellectual property license granted with Contributions from any person or entity, the Project must have a signed Contributor License Agreement ("CLA") from each Contributor, indicating agreement with the license terms below. This agreement is for your protection as a Contributor as well as the protection of the Project and its users. It does not change your rights to use your own Contributions for any other purpose.
+Thank you for your interest in contributing to muzzle. To clarify the intellectual property license granted with Contributions from any person or entity, the Project must have a signed Contributor License Agreement ("CLA") from each Contributor, indicating agreement with the license terms below. This agreement is for your protection as a Contributor as well as the protection of the Project and its users. It does not change your rights to use your own Contributions for any other purpose.
 
 **How to sign:** when you open your first pull request, the CLA check comments on it. Reply with the sentence it gives you. Your GitHub account, the date and the pull request are recorded as your signature. If your employer has rights to your work, it signs the Corporate CLA ([CCLA.md](CCLA.md)) first.
 
-In this Agreement, "the Project" means the maintainers of the airlock project (`github.com/airlock-sh/airlock`), acting for the project, and their successors in that role.
+In this Agreement, "the Project" means the maintainers of the muzzle project (`github.com/muzzle-sh/muzzle`), acting for the project, and their successors in that role.
 
 You accept and agree to the following terms and conditions for Your Contributions (present and future) that you submit to the Project. Except for the license granted herein to the Project and recipients of software distributed by the Project, You reserve all right, title, and interest in and to Your Contributions.
 

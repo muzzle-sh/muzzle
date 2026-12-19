@@ -1,8 +1,8 @@
-# Nix flake (REL-INST-012): `nix run github:airlock-sh/airlock`, `nix profile install
-# github:airlock-sh/airlock`. Builds the `airlock` binary from source with the toolchain pinned in
+# Nix flake (REL-INST-012): `nix run github:muzzle-sh/muzzle`, `nix profile install
+# github:muzzle-sh/muzzle`. Builds the `muzzle` binary from source with the toolchain pinned in
 # rust-toolchain.toml. Unsigned like any source build; the signed binaries are the release's.
 {
-  description = "airlock: sandbox local AI coding agents";
+  description = "muzzle: sandbox local AI coding agents";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
@@ -30,25 +30,25 @@
         in
         {
           default = rustPlatform.buildRustPackage {
-            pname = "airlock";
+            pname = "muzzle";
             inherit version;
             src = ./.;
             cargoLock.lockFile = ./Cargo.lock;
-            cargoBuildFlags = [ "-p" "airlock" ];
+            cargoBuildFlags = [ "-p" "muzzle" ];
             # The tests need Landlock, network access and a terminal, which the Nix build sandbox
             # doesn't offer; CI runs them everywhere else.
             doCheck = false;
             # No .git in a flake build (CLI-CMD-007).
-            AIRLOCK_BUILD_COMMIT = self.shortRev or self.dirtyShortRev or "unknown";
+            MUZZLE_BUILD_COMMIT = self.shortRev or self.dirtyShortRev or "unknown";
             # Thin LTO: the release profile's fat LTO needs more memory than many machines that
             # build from source have; the released binaries keep fat LTO.
             CARGO_PROFILE_RELEASE_LTO = "thin";
             CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16";
             meta = {
               description = "Sandbox for local AI coding agents";
-              homepage = "https://github.com/airlock-sh/airlock";
+              homepage = "https://github.com/muzzle-sh/muzzle";
               license = pkgs.lib.licenses.asl20;
-              mainProgram = "airlock";
+              mainProgram = "muzzle";
               platforms = systems;
             };
           };
@@ -57,7 +57,7 @@
       apps = forAll (system: pkgs: {
         default = {
           type = "app";
-          program = "${self.packages.${system}.default}/bin/airlock";
+          program = "${self.packages.${system}.default}/bin/muzzle";
         };
       });
     };

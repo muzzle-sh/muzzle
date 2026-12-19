@@ -1,25 +1,25 @@
 #!/bin/sh
 # make bench (REL-BENCH-002): prints a Markdown table and writes bench/results/<os>-<arch>-<UTC>.json,
-# recording the airlock version and commit, hardware model, chip and OS, never the host name:
+# recording the muzzle version and commit, hardware model, chip and OS, never the host name:
 # results are meant to be committed (REL-BENCH-005).
 # Needs hyperfine and python3. Comparisons (Docker, Lima, Firecracker) and workloads run when
 # available and are reported as skipped otherwise. Every run uses its own XDG dirs inside a
-# private temp dir, so the developer's airlock state is never touched.
+# private temp dir, so the developer's muzzle state is never touched.
 set -eu
 
 main() {
     root=$(cd "$(dirname "$0")/.." && pwd)
-    airlock="$root/target/release/airlock"
-    [ -x "$airlock" ] || { echo "build first: cargo build --release -p airlock" >&2; exit 1; }
+    muzzle="$root/target/release/muzzle"
+    [ -x "$muzzle" ] || { echo "build first: cargo build --release -p muzzle" >&2; exit 1; }
     command -v hyperfine >/dev/null || { echo "make bench needs hyperfine" >&2; exit 1; }
-    work=$(mktemp -d "${TMPDIR:-/tmp}/airlock-bench.XXXXXX")
+    work=$(mktemp -d "${TMPDIR:-/tmp}/muzzle-bench.XXXXXX")
     trap 'rm -rf -- "$work"' EXIT
     mkdir -p "$work/proj" "$root/bench/results"
     export XDG_CONFIG_HOME="$work/warm/config" XDG_STATE_HOME="$work/warm/state" XDG_CACHE_HOME="$work/warm/cache"
     cd "$work/proj"
     os=$(uname -s | tr '[:upper:]' '[:lower:]')
     out="$root/bench/results/$os-$(uname -m)-$(date -u +%Y%m%dT%H%M%SZ).json"
-    version=$("$airlock" version | sed -n '1s/^airlock \([^ ]*\).*/\1/p')
+    version=$("$muzzle" version | sed -n '1s/^muzzle \([^ ]*\).*/\1/p')
     commit=$(git -C "$root" describe --always --dirty --abbrev=12 2>/dev/null || echo unknown)
     if [ "$os" = darwin ]; then
         model=$(sysctl -n hw.model)
@@ -34,25 +34,25 @@ main() {
 
     # Pre-spawn setup (CLI-PERF-002), from `setup_ns` in each session's `session.end`: 5 warm-up
     # sessions, then 100 measured, warm.
-    for _ in 1 2 3 4 5; do "$airlock" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1; done
+    for _ in 1 2 3 4 5; do "$muzzle" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1; done
     before=$(session_count)
     i=0
-    while [ $i -lt 100 ]; do "$airlock" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1; i=$((i + 1)); done
+    while [ $i -lt 100 ]; do "$muzzle" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1; i=$((i + 1)); done
     setup=$(setup_ms "$before")
     warm_p50=$(quantile "$setup" 0.50)
     warm_p95=$(quantile "$setup" 0.95)
-    # Cold: each of 10 runs starts from empty airlock dirs (no trust files, no profile cache).
+    # Cold: each of 10 runs starts from empty muzzle dirs (no trust files, no profile cache).
     cold_p50=$(cold_setup_p50)
 
     # End-to-end delta to the agent's exec, and the whole-session delta over /usr/bin/true.
     exec_p50=skipped exec_p95=skipped
     if command -v cc >/dev/null; then
         cc -O2 -o "$work/proj/stamp" "$root/bench/stamp.c"
-        set -- $(python3 "$root/bench/exec_delta.py" "$airlock" "$work/proj/stamp")
+        set -- $(python3 "$root/bench/exec_delta.py" "$muzzle" "$work/proj/stamp")
         exec_p50=$1 exec_p95=$2
     fi
     base=$(timings /usr/bin/true)
-    whole=$(timings "$airlock run --non-interactive --quiet -- /usr/bin/true")
+    whole=$(timings "$muzzle run --non-interactive --quiet -- /usr/bin/true")
     whole_p50=$(diff_ms "$whole" "$base" 0.50)
 
     # Comparisons.
@@ -73,8 +73,8 @@ main() {
     lat_intercept=$(request_latency intercept)
     lat_scrub=$(request_latency intercept_scrub)
 
-    # Idle rss of the airlock process 5 s after a `sleep 30` agent started.
-    "$airlock" run --non-interactive --quiet -- sleep 30 >/dev/null 2>&1 &
+    # Idle rss of the muzzle process 5 s after a `sleep 30` agent started.
+    "$muzzle" run --non-interactive --quiet -- sleep 30 >/dev/null 2>&1 &
     pid=$!
     sleep 5
     rss_kb=$(ps -o rss= -p "$pid" | tr -d ' ')
@@ -82,7 +82,7 @@ main() {
     wait "$pid" 2>/dev/null || true
     rss_mb=$(awk -v k="$rss_kb" 'BEGIN { printf "%.1f", k / 1024 }')
 
-    # Real workloads on offline fixtures, with and without airlock.
+    # Real workloads on offline fixtures, with and without muzzle.
     cargo_pct=skipped npm_pct=skipped
     if command -v cargo >/dev/null; then
         cp -R "$root/bench/fixtures/crate" "$work/crate"
@@ -95,7 +95,7 @@ main() {
     # macOS: process-tracking cost under a fork storm.
     fork_ms=skipped
     if [ "$(uname -s)" = Darwin ]; then
-        fork_ms=$(median_ms "$airlock run --non-interactive --quiet -- sh -c 'i=0; while [ \$i -lt 200 ]; do (true &); i=\$((i+1)); done; wait'")
+        fork_ms=$(median_ms "$muzzle run --non-interactive --quiet -- sh -c 'i=0; while [ \$i -lt 200 ]; do (true &); i=\$((i+1)); done; wait'")
     fi
 
     cat >"$out" <<JSON
@@ -145,12 +145,12 @@ PY
 
 # Number of session logs so far.
 session_count() {
-    ls "$XDG_STATE_HOME/airlock/sessions/" 2>/dev/null | grep -c '^[0-9A-Z]*\.jsonl$' || true
+    ls "$XDG_STATE_HOME/muzzle/sessions/" 2>/dev/null | grep -c '^[0-9A-Z]*\.jsonl$' || true
 }
 
 # setup_ns of every session after the first $1, in ms, one per line (logs sort by ULID = time).
 setup_ms() {
-    python3 - "$XDG_STATE_HOME/airlock/sessions" "$1" <<'PY'
+    python3 - "$XDG_STATE_HOME/muzzle/sessions" "$1" <<'PY'
 import json, os, sys
 d, skip = sys.argv[1], int(sys.argv[2])
 logs = sorted(f for f in os.listdir(d) if f.endswith(".jsonl") and f != "index.jsonl")[skip:]
@@ -166,13 +166,13 @@ quantile() {
     printf '%s\n' "$1" | python3 -c 'import sys; v = sorted(float(x) for x in sys.stdin if x.strip()); print(f"{v[min(len(v) - 1, int(float(sys.argv[1]) * len(v)))]:.3f}")' "$2"
 }
 
-# Cold pre-spawn setup p50: 10 runs, each with fresh airlock dirs.
+# Cold pre-spawn setup p50: 10 runs, each with fresh muzzle dirs.
 cold_setup_p50() {
     all=""
     i=0
     while [ $i -lt 10 ]; do
         d=$(mktemp -d "$work/cold.XXXXXX")
-        XDG_CONFIG_HOME=$d/c XDG_STATE_HOME=$d/s XDG_CACHE_HOME=$d/k "$airlock" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1
+        XDG_CONFIG_HOME=$d/c XDG_STATE_HOME=$d/s XDG_CACHE_HOME=$d/k "$muzzle" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1
         all="$all
 $(XDG_STATE_HOME=$d/s setup_ms 0)"
         i=$((i + 1))
@@ -203,22 +203,22 @@ median_ms() {
 request_latency() {
     mode=$1
     if [ -f "$root/bench/latency.py" ]; then
-        python3 "$root/bench/latency.py" "$mode" "$airlock" "$work" && return
+        python3 "$root/bench/latency.py" "$mode" "$muzzle" "$work" && return
     fi
     printf '"%s": {"added_p50_ms": null, "added_p99_ms": null}' "$mode"
 }
 
-# Overhead in percent of a workload in $2 under airlock, with the user layer extending preset
+# Overhead in percent of a workload in $2 under muzzle, with the user layer extending preset
 # $1 as a real user's would, or "failed" when either run fails.
 workload() {
     preset=$1 dir=$2 cmd=$3
     cfg="$work/wl-$preset"
-    mkdir -p "$cfg/airlock"
-    printf 'version = 1\nextends = ["%s"]\n' "$preset" >"$cfg/airlock/config.toml"
-    chmod 700 "$cfg" "$cfg/airlock"
-    chmod 600 "$cfg/airlock/config.toml"
+    mkdir -p "$cfg/muzzle"
+    printf 'version = 1\nextends = ["%s"]\n' "$preset" >"$cfg/muzzle/config.toml"
+    chmod 700 "$cfg" "$cfg/muzzle"
+    chmod 600 "$cfg/muzzle/config.toml"
     plain=$(cd "$dir" && median_ms "sh -c '$cmd'")
-    boxed=$(cd "$dir" && XDG_CONFIG_HOME=$cfg median_ms "$airlock run --non-interactive --quiet -- sh -c '$cmd'")
+    boxed=$(cd "$dir" && XDG_CONFIG_HOME=$cfg median_ms "$muzzle run --non-interactive --quiet -- sh -c '$cmd'")
     case "$plain$boxed" in *skipped*) echo failed; return ;; esac
     awk -v p="$plain" -v b="$boxed" 'BEGIN { printf "%.1f", (b - p) / p * 100 }'
 }

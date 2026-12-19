@@ -1,6 +1,6 @@
 //! Login-keychain generic-password items (CRED-SRC-005, CLI-SEC-002).
 //!
-//! An item is created by the airlock binary itself, so the keychain's default access list
+//! An item is created by the muzzle binary itself, so the keychain's default access list
 //! trusts exactly that binary's code-signing designated requirement. Replacing an item deletes
 //! and re-creates it, which rebuilds that access list for the current binary.
 

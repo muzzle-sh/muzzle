@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::parse::{MAX_POLICY_BYTES, parse_layer};
 use super::{LayerKind, PolicyError, PolicyLayer, Source};
 
-/// One trusted version of a project's `airlock.toml`.
+/// One trusted version of a project's `muzzle.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustEntry {
     pub sha256: [u8; 32],
@@ -174,7 +174,7 @@ pub fn pinned_gate(
         None => Err(gate_err(
             "POL-TRUST-013",
             project_root,
-            "--trust-policy is set, but there is no airlock.toml".into(),
+            "--trust-policy is set, but there is no muzzle.toml".into(),
         )),
     }
 }
@@ -211,10 +211,10 @@ pub struct ProjectFile {
 }
 
 impl ProjectFile {
-    /// `Ok(None)` when `airlock.toml` is absent.
+    /// `Ok(None)` when `muzzle.toml` is absent.
     // @spec POL-TRUST-002, POL-TRUST-003
     pub fn load(project_root: &Path) -> Result<Option<ProjectFile>, PolicyError> {
-        let path = project_root.join("airlock.toml");
+        let path = project_root.join("muzzle.toml");
         let fail = |why: String| PolicyError {
             spec: "POL-TRUST-002",
             file: Some(path.clone()),
@@ -231,27 +231,27 @@ impl ProjectFile {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
                 return Err(fail(
-                    "airlock.toml is a symlink; it must be a regular file".into(),
+                    "muzzle.toml is a symlink; it must be a regular file".into(),
                 ));
             }
-            Err(e) => return Err(fail(format!("cannot open airlock.toml: {e}"))),
+            Err(e) => return Err(fail(format!("cannot open muzzle.toml: {e}"))),
         };
         let m = f
             .metadata()
-            .map_err(|e| fail(format!("cannot inspect airlock.toml: {e}")))?;
+            .map_err(|e| fail(format!("cannot inspect muzzle.toml: {e}")))?;
         if !m.file_type().is_file() {
-            return Err(fail("airlock.toml is not a regular file".into()));
+            return Err(fail("muzzle.toml is not a regular file".into()));
         }
         if m.len() > MAX_POLICY_BYTES as u64 {
-            return Err(fail("airlock.toml is larger than 256 KiB".into()));
+            return Err(fail("muzzle.toml is larger than 256 KiB".into()));
         }
         let mut bytes = Vec::with_capacity(m.len() as usize);
         (&mut f)
             .take(MAX_POLICY_BYTES as u64 + 1)
             .read_to_end(&mut bytes)
-            .map_err(|e| fail(format!("cannot read airlock.toml: {e}")))?;
+            .map_err(|e| fail(format!("cannot read muzzle.toml: {e}")))?;
         if bytes.len() > MAX_POLICY_BYTES {
-            return Err(fail("airlock.toml is larger than 256 KiB".into()));
+            return Err(fail("muzzle.toml is larger than 256 KiB".into()));
         }
         let sha256 = sha256(&bytes);
         Ok(Some(ProjectFile {
@@ -293,7 +293,7 @@ pub enum TrustOutcome {
 fn gate_err(spec: &'static str, root: &Path, message: String) -> PolicyError {
     PolicyError {
         spec,
-        file: Some(root.join("airlock.toml")),
+        file: Some(root.join("muzzle.toml")),
         line: None,
         col: None,
         message,
@@ -321,7 +321,7 @@ pub fn trust_gate(
             "POL-TRUST-008",
             project_root,
             format!(
-                "{what} needs review, but this session is non-interactive; run `airlock policy trust` in {}",
+                "{what} needs review, but this session is non-interactive; run `muzzle policy trust` in {}",
                 project_root.display()
             ),
         )
@@ -331,7 +331,7 @@ pub fn trust_gate(
             return Ok(TrustOutcome::NoProjectFile);
         };
         if !interactive {
-            return Err(non_interactive("the removal of the trusted airlock.toml"));
+            return Err(non_interactive("the removal of the trusted muzzle.toml"));
         }
         if !reviewer.confirm_removal(project_root) {
             return Err(gate_err(
@@ -357,9 +357,9 @@ pub fn trust_gate(
     }
     if !interactive {
         return Err(non_interactive(if entry.is_some() {
-            "the changed airlock.toml"
+            "the changed muzzle.toml"
         } else {
-            "the untrusted airlock.toml"
+            "the untrusted muzzle.toml"
         }));
     }
     let new_text = String::from_utf8_lossy(&f.bytes);
@@ -449,6 +449,12 @@ pub fn effective_grants(l: &PolicyLayer) -> Vec<String> {
             .protected_refs
             .iter()
             .map(|r| format!("protected ref {}", r.value)),
+    );
+    g.extend(
+        l.gating
+            .push_repos
+            .iter()
+            .map(|r| format!("push repo {}", r.value)),
     );
     g.extend(
         l.guard_review_paths

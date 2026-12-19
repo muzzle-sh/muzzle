@@ -29,7 +29,7 @@ pub fn staggered<T: Send + 'static>(
         if next < addrs.len() && (pending == 0 || now >= last_start + delay) {
             let (a, d, tx) = (addrs[next], dial.clone(), tx.clone());
             std::thread::Builder::new()
-                .name("airlock-connect".into())
+                .name("muzzle-connect".into())
                 .spawn(move || {
                     let _ = tx.send(d(a));
                 })?;

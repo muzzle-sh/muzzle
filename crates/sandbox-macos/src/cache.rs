@@ -93,7 +93,7 @@ pub enum Prepared {
 }
 
 /// The cache entry path for a profile (MAC-CACHE-001).
-/// Keyed by the profile text's own hash: the text depends on airlock's generator and on host
+/// Keyed by the profile text's own hash: the text depends on muzzle's generator and on host
 /// facts as well as the policy, so nothing else identifies the bytecode it compiles to.
 pub fn cache_path(state_dir: &Path, profile: &str, slot: u32, os_build: &str) -> PathBuf {
     state_dir.join("sbcache").join(format!(

@@ -4,7 +4,7 @@
 
 Terms used throughout:
 - **Sandboxed process**: the agent or any of its descendants on Linux.
-- **Supervisor**: the airlock process outside the sandbox.
+- **Supervisor**: the muzzle process outside the sandbox.
 - **Session descendant**: the agent or any process whose parent chain leads to the agent.
 
 ## Feature Detection
@@ -88,7 +88,7 @@ Terms used throughout:
 ## Connect
 
 - [x] **LNX-NET-001**: When a sandboxed process connects to the proxy's loopback address and port, the supervisor shall perform the connect and publish the connecting socket's local port to the egress proxy.
-- [x] **LNX-NET-002**: When a sandboxed process connects to a loopback TCP port other than the proxy's, the supervisor shall perform the connect only if the port is listed in `network.loopback_ports`. Otherwise it shall reply `-EACCES`.
+- [x] **LNX-NET-002**: When a sandboxed process connects to a loopback TCP port other than the proxy's, the supervisor shall perform the connect only if the port is listed in `network.loopback_ports` or is session-listened (LNX-NET-009). Otherwise it shall reply `-EACCES`.
 - [x] **LNX-NET-003**: When a sandboxed process connects to a non-loopback IP address, the supervisor shall reply `-EACCES`.
 - [x] **LNX-NET-004**: When a sandboxed process connects to a pathname unix socket, the supervisor shall:
   1. resolve the path exactly once with `openat2(O_PATH, RESOLVE_NO_MAGICLINKS)`, relative to the process's cwd for relative paths;
@@ -100,10 +100,11 @@ Terms used throughout:
 - [x] **LNX-NET-006**: When a sandboxed process calls `connect` with `AF_UNSPEC`, the supervisor shall perform it.
 - [x] **LNX-NET-007**: While the session is degraded (AUD-FAIL-003), the supervisor shall reply `-EACCES` to every `connect` except `AF_UNSPEC`, recording reason `audit_degraded`.
 - [x] **LNX-NET-008**: The supervisor shall record a `net.connect` audit event for every `connect` decision except `AF_UNSPEC`, including the destination, the decision, and the matched rule's provenance.
+- [x] **LNX-NET-009**: The supervisor shall treat a loopback port as session-listened only while `/proc/net/tcp` or `/proc/net/tcp6` shows a listening socket on that port whose inode is that of a socket a sandboxed process bound (LNX-BIND-001). If a connect allowed only by this check completes and the check then fails, the supervisor shall shut the connection down and reply `-ECONNREFUSED`.
 
 ## Bind and Listen
 
-- [x] **LNX-BIND-001**: When a sandboxed process binds a loopback IP address, the supervisor shall perform the bind as requested and record the port as session-bound.
+- [x] **LNX-BIND-001**: When a sandboxed process binds a loopback IP address, the supervisor shall perform the bind as requested and record the port and the socket's inode as session-bound.
 - [x] **LNX-BIND-002**: When a sandboxed process binds `0.0.0.0`, the supervisor shall bind `127.0.0.1` with the same port.
 - [x] **LNX-BIND-003**: When a sandboxed process binds `::`, the supervisor shall bind `::1` with the same port if `IPV6_V6ONLY` is set on the socket, and `::ffff:127.0.0.1` with the same port otherwise.
 - [x] **LNX-BIND-004**: When a sandboxed process binds a non-loopback IP address other than the unspecified address, the supervisor shall reply `-EADDRNOTAVAIL`.

@@ -54,7 +54,7 @@ Each unavailable layer is skipped, and available layers still apply:
 
 | Layer available | Still enforced under the flag | Lost |
 |---|---|---|
-| Landlock missing | seccomp rules and connect supervision (if available) | All filesystem confinement, including protected and persistence paths, and airlock's own config and audit dirs |
+| Landlock missing | seccomp rules and connect supervision (if available) | All filesystem confinement, including protected and persistence paths, and muzzle's own config and audit dirs |
 | seccomp present, user notification missing | Static seccomp denials (socket types, io_uring, ptrace, namespaces, ioctl) | Connect, bind and listen supervision: **egress is advisory only** (proxy variables set, nothing enforced), and signal isolation below ABI 6 |
 | Neither | Nothing at kernel level | Everything. The proxy and broker run with advisory routing only. |
 
@@ -71,7 +71,7 @@ The supervisor reports the exact lost list to the CLI banner and to `session.sta
   - `deny` and `deny_write` need no rule, because Landlock denies by default, and POL-MERGE-004/005 guarantee that no granted path contains a denied one.
 - **Rule creation:** each granted path is opened `O_PATH|O_CLOEXEC` and added with `LANDLOCK_RULE_PATH_BENEATH`.
 - **Paths that don't exist at session start are skipped**, and listed in `sandbox.applied`. MAC skips them too, so a grant on a missing path is **inert for the whole session on both OSes**.
-- **Not mediated by Landlock, at any ABI:** `stat`, `readlink`, `O_PATH` opens, `chdir`, `chmod`, `chown`, `utimes`, `setxattr`. POL's integrity checks (POL-LOC-005) cover the effect of these on airlock's own files.
+- **Not mediated by Landlock, at any ABI:** `stat`, `readlink`, `O_PATH` opens, `chdir`, `chmod`, `chown`, `utimes`, `setxattr`. POL's integrity checks (POL-LOC-005) cover the effect of these on muzzle's own files.
 
 ### Base grants (built-in, applied before policy)
 
@@ -80,7 +80,7 @@ The supervisor reports the exact lost list to the CLI banner and to `session.sta
 | `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/opt` (canonical forms) | read | Executables and shared libraries |
 | `/etc` entries: `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `ssl`, `ca-certificates`, `pki`, `alternatives`, `os-release`, `lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`, `mime.types`, `gitconfig` | read | Dynamic linking, user lookup, TLS roots, OS identification (pip's `distro` opens the release files it finds and fails on a denial), git's system config (git aborts when it exists but can't be read) |
 | `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx` | write | Standard devices |
-| The session's pty slave (`/dev/pts/<N>`), interactive sessions only | write | The agent's terminal. **Not** the whole `/dev/pts`: other entries are the developer's other terminals, including the one airlock runs on. |
+| The session's pty slave (`/dev/pts/<N>`), interactive sessions only | write | The agent's terminal. **Not** the whole `/dev/pts`: other entries are the developer's other terminals, including the one muzzle runs on. |
 | `/proc` (the whole mount) | read | System and own-process introspection for the agent **and every descendant** (see `/proc` exposure) |
 | `/sys/fs/cgroup`, `/sys/devices/system/cpu` | read | CPU-count detection (Go, Rust, Node) |
 | `{tmp}` | write | Per-session temp dir. `TMPDIR` points here. |
@@ -100,7 +100,7 @@ Landlock grants by directory hierarchy, so "every process's own `/proc/<pid>`" c
 - **Grant `/proc` read as a whole**, and rely on Landlock's **ptrace scoping** for other processes' sensitive files. Since the first Landlock ABI (5.13), a process in a Landlock domain fails `ptrace_may_access` against any process outside that domain or its nested domains, in every access mode. The `/proc/<pid>` files that carry secrets are gated on that check: `environ`, `mem`, `maps`, `smaps`, `pagemap`, `auxv`, `stack`, `syscall`, `io`, the `fd/<n>` and `map_files` links, `cwd`, `root` and `exe`. So the developer's shell, the supervisor and any other session stay closed (verified on 6.8 and 5.15: `environ`, `mem` and `maps` of an outside same-uid process fail with `EACCES`).
 - **What a sandboxed process can see of processes outside the session:** what `ps` shows any user on a default Linux system: `cmdline`, `comm`, `stat`, `status`, the list of open fd numbers (not their targets), and `cgroup`. A secret passed on another process's command line is visible, as it already is to every user of the machine. The supervisor never puts secrets in its own argv.
 - Within the session, processes see each other's `/proc` entries fully. They are all the agent.
-- The supervisor also makes itself **non-dumpable** (`PR_SET_DUMPABLE 0`) at startup, before reading any secret: its `/proc/<pid>/{environ,mem,fd}` are then inaccessible even to same-uid processes outside any sandbox. `cmdline` stays readable, so **secrets never go in airlock's argv**.
+- The supervisor also makes itself **non-dumpable** (`PR_SET_DUMPABLE 0`) at startup, before reading any secret: its `/proc/<pid>/{environ,mem,fd}` are then inaccessible even to same-uid processes outside any sandbox. `cmdline` stays readable, so **secrets never go in muzzle's argv**.
 
 ## Syscalls: seccomp-bpf
 
@@ -199,7 +199,7 @@ A symlink swapped after resolution can't redirect the connection.
 | Destination | Allowed when |
 |---|---|
 | Proxy loopback address and port | Always. The supervisor publishes the connecting socket's local port to EGR. |
-| Other loopback TCP | The port is in `network.loopback_ports` (POL). |
+| Other loopback TCP | The port is in `network.loopback_ports` (POL), or is **session-listened**: `/proc/net/tcp{,6}` shows a listening socket on it whose inode a session `bind` recorded. Checked again after the connect; if a host process took the port in between, the connection is shut down and the caller gets `-ECONNREFUSED`. This lets the agent `curl` the server it just started without listing the port. |
 | Non-loopback IP | **Never.** All external traffic goes through the proxy. |
 | Unix socket path | The canonical path is in `network.unix_sockets`, or lies under a `write` grant. |
 | Abstract unix socket | **Never**: no macOS equivalent, and host services listen there (X11, D-Bus). |
@@ -211,7 +211,7 @@ A symlink swapped after resolution can't redirect the connection.
 
 | Call | Behavior |
 |---|---|
-| `bind` to a loopback IP | Performed on the duplicate as given. The port is recorded as session-bound (audit and PROC). |
+| `bind` to a loopback IP | Performed on the duplicate as given. The port and the socket's inode are recorded as session-bound (audit, PROC, and the session-listened check). |
 | `bind` to `0.0.0.0` | **Rewritten** to `127.0.0.1`, same port. |
 | `bind` to `::` | **Rewritten** to `::1` when `IPV6_V6ONLY` is set on the socket. Otherwise to `::ffff:127.0.0.1`, so the many clients that hard-code `127.0.0.1` keep working. |
 | `bind` to another non-loopback IP | Denied (`-EADDRNOTAVAIL`). |
@@ -275,7 +275,7 @@ It allows the signal only if every target process is a **session descendant**, i
 ### Empirical checks
 Results (2026-12-10, Lima VMs on Apple Silicon (aarch64): Ubuntu 22.04 kernel 5.15.0-203 (Landlock ABI 1) and Ubuntu 24.04 kernel 6.8.0-147 (ABI 4)):
 - **`O_RDONLY|O_TRUNC` truncates under ABI < 3: confirmed.** With write access denied (opening for write fails), `open(O_RDONLY|O_TRUNC)` succeeded and truncated the file to 0 bytes on 5.15, and on 6.8 when `TRUNCATE` isn't handled. With ABI 3 `TRUNCATE` handled, the same call fails with `EACCES` and the file is intact. LNX-SC-010 is required as specified.
-- **Stacked listener: the kernel already refuses it.** With airlock's listener installed, a second `SECCOMP_FILTER_FLAG_NEW_LISTENER` filter fails with `EBUSY` on both kernels (the kernel rejects a second listener in the same filter chain); plain nested filters still install. So the `CONTINUE` pre-emption can't happen. LNX-SC-008 is kept as defense in depth: it costs one BPF comparison and makes the refusal deterministic (`EPERM`) and auditable whatever the kernel does.
+- **Stacked listener: the kernel already refuses it.** With muzzle's listener installed, a second `SECCOMP_FILTER_FLAG_NEW_LISTENER` filter fails with `EBUSY` on both kernels (the kernel rejects a second listener in the same filter chain); plain nested filters still install. So the `CONTINUE` pre-emption can't happen. LNX-SC-008 is kept as defense in depth: it costs one BPF comparison and makes the refusal deterministic (`EPERM`) and auditable whatever the kernel does.
 
 
 ## References

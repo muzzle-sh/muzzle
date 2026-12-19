@@ -648,7 +648,7 @@ fn grd_013_leftovers() {
     assert_eq!(l, [("S1".to_string(), 2)], "unresolved items, not files");
     let m = leftovers_message(&l).unwrap();
     assert!(
-        m.contains('2') && m.contains("airlock guard review S1"),
+        m.contains('2') && m.contains("muzzle guard review S1"),
         "{m}"
     );
     assert_eq!(leftovers_message(&[]), None);
@@ -884,7 +884,7 @@ fn grd_015_noninteractive_review() {
     g.final_sweep();
     let s = g.review_noninteractive();
     assert!(
-        s.contains("1") && s.contains("airlock guard review S1"),
+        s.contains("1") && s.contains("muzzle guard review S1"),
         "{s}"
     );
     assert!(!p.hooks().join("post-merge").exists(), "stays blocked");

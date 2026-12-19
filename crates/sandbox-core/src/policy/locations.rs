@@ -1,4 +1,4 @@
-//! Resolved locations and integrity of airlock's own files (POL-LOC).
+//! Resolved locations and integrity of muzzle's own files (POL-LOC).
 
 use std::ffi::CStr;
 use std::fs;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::paths::{CanonCache, is_within, volume_is_case_insensitive};
 use super::{EnvSnapshot, PolicyError};
 
-/// airlock's own directories, resolved without trusting `$HOME`.
+/// muzzle's own directories, resolved without trusting `$HOME`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Locations {
     pub home: PathBuf,
@@ -75,12 +75,21 @@ impl Locations {
         let cache_home = xdg("XDG_CACHE_HOME", ".cache");
         Locations {
             home: home.clone(),
-            config_dir: xdg("XDG_CONFIG_HOME", ".config").join("airlock"),
-            state_dir: xdg("XDG_STATE_HOME", ".local/state").join("airlock"),
-            cache_dir: cache_home.join("airlock"),
+            config_dir: xdg("XDG_CONFIG_HOME", ".config").join("muzzle"),
+            state_dir: xdg("XDG_STATE_HOME", ".local/state").join("muzzle"),
+            cache_dir: cache_home.join("muzzle"),
             cache_home,
             data_home: xdg("XDG_DATA_HOME", ".local/share"),
         }
+    }
+
+    /// The dirs muzzle used under its old name, airlock (POL-LEG-001).
+    pub fn legacy_dirs(&self) -> [PathBuf; 3] {
+        [
+            self.config_dir.with_file_name("airlock"),
+            self.state_dir.with_file_name("airlock"),
+            self.cache_dir.with_file_name("airlock"),
+        ]
     }
 
     /// Fail if any of the dirs, canonicalized, lies inside `project`, `tmp` or a write grant
@@ -139,7 +148,7 @@ impl Locations {
                         line: None,
                         col: None,
                         message: format!(
-                            "airlock's {label} {} lies inside {what}; move it outside writable locations",
+                            "muzzle's {label} {} lies inside {what}; move it outside writable locations",
                             dir.display()
                         ),
                     });
@@ -183,9 +192,111 @@ fn type_name(ft: fs::FileType) -> &'static str {
     }
 }
 
+/// The password and group databases, as the private-group rule needs them (POL-LOC-009).
+pub trait Accounts {
+    /// The uid's primary gid and user name.
+    fn user(&self, uid: u32) -> Option<(u32, String)>;
+    /// The group's member names.
+    fn members(&self, gid: u32) -> Option<Vec<String>>;
+    /// Whether any password entry other than `uid` has `gid` as its primary group.
+    fn primary_for_others(&self, gid: u32, uid: u32) -> bool;
+}
+
+/// The system's databases through libc.
+pub struct SystemAccounts;
+
+impl Accounts for SystemAccounts {
+    fn user(&self, uid: u32) -> Option<(u32, String)> {
+        let mut buf = vec![0u8; 16 * 1024];
+        // SAFETY: pwd/result are out-params sized by the call; buf outlives their use.
+        unsafe {
+            let mut pwd: libc::passwd = std::mem::zeroed();
+            let mut result: *mut libc::passwd = std::ptr::null_mut();
+            let rc = libc::getpwuid_r(
+                uid,
+                &mut pwd,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            );
+            if rc != 0 || result.is_null() || pwd.pw_name.is_null() {
+                return None;
+            }
+            let name = std::ffi::CStr::from_ptr(pwd.pw_name)
+                .to_string_lossy()
+                .into_owned();
+            Some((pwd.pw_gid, name))
+        }
+    }
+    fn members(&self, gid: u32) -> Option<Vec<String>> {
+        let mut buf = vec![0u8; 64 * 1024];
+        // SAFETY: as above; gr_mem is a NULL-terminated array inside buf.
+        unsafe {
+            let mut grp: libc::group = std::mem::zeroed();
+            let mut result: *mut libc::group = std::ptr::null_mut();
+            let rc = libc::getgrgid_r(
+                gid,
+                &mut grp,
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+                &mut result,
+            );
+            if rc != 0 || result.is_null() {
+                return None;
+            }
+            let mut out = vec![];
+            let mut m = grp.gr_mem;
+            while !m.is_null() && !(*m).is_null() {
+                out.push(std::ffi::CStr::from_ptr(*m).to_string_lossy().into_owned());
+                m = m.add(1);
+            }
+            Some(out)
+        }
+    }
+    fn primary_for_others(&self, gid: u32, uid: u32) -> bool {
+        // SAFETY: the getpwent iteration is process-global; it runs once, at session start,
+        // before any thread that reads the password database.
+        unsafe {
+            libc::setpwent();
+            let mut found = false;
+            loop {
+                let p = libc::getpwent();
+                if p.is_null() {
+                    break;
+                }
+                if (*p).pw_gid == gid && (*p).pw_uid != uid {
+                    found = true;
+                    break;
+                }
+            }
+            libc::endpwent();
+            found
+        }
+    }
+}
+
+/// Whether `gid` is `uid`'s private group: its primary group, nobody else's, with no other
+/// members (POL-LOC-009).
+// @spec POL-LOC-009
+fn private_group(db: &dyn Accounts, uid: u32, gid: u32) -> bool {
+    let Some((primary, name)) = db.user(uid) else {
+        return false;
+    };
+    primary == gid
+        && db
+            .members(gid)
+            .is_some_and(|m| m.iter().all(|n| *n == name))
+        && !db.primary_for_others(gid, uid)
+}
+
 /// Verify ownership, mode, symlink status and type of each item (POL-LOC-005, POL-LOC-006).
-// @spec POL-LOC-005, POL-LOC-006
 pub fn check_integrity(items: &[IntegrityItem]) -> Result<(), PolicyError> {
+    check_integrity_with(items, &SystemAccounts)
+}
+
+/// [`check_integrity`] against the given account databases.
+// @spec POL-LOC-005, POL-LOC-006
+pub fn check_integrity_with(items: &[IntegrityItem], db: &dyn Accounts) -> Result<(), PolicyError> {
     // SAFETY: getuid has no failure mode.
     let me = unsafe { libc::getuid() };
     for it in items {
@@ -194,7 +305,7 @@ pub fn check_integrity(items: &[IntegrityItem]) -> Result<(), PolicyError> {
             ExpectedType::File => "regular file",
         };
         let expected = format!(
-            "expected owner uid {me}, not group- or world-writable, not a symlink, type {want}"
+            "expected owner uid {me}, not world-writable, not group-writable unless the group is yours alone, not a symlink, type {want}"
         );
         let m = match fs::symlink_metadata(&it.path) {
             Ok(m) => m,
@@ -211,15 +322,22 @@ pub fn check_integrity(items: &[IntegrityItem]) -> Result<(), PolicyError> {
         };
         let ty = type_name(m.file_type());
         let mode = m.permissions().mode() & 0o7777;
-        let ok = ty == want && m.uid() == me && mode & 0o022 == 0;
-        if !ok {
+        let mode_ok = mode & 0o002 == 0 && (mode & 0o020 == 0 || private_group(db, me, m.gid()));
+        let rest_ok = ty == want && m.uid() == me;
+        if !(mode_ok && rest_ok) {
+            // Only the mode wrong: say how to fix it (POL-LOC-006).
+            let fix = if rest_ok {
+                format!("; fix with: chmod go-w {}", it.path.display())
+            } else {
+                String::new()
+            };
             return Err(PolicyError {
                 spec: "POL-LOC-005",
                 file: Some(it.path.clone()),
                 line: None,
                 col: None,
                 message: format!(
-                    "{}: integrity check failed: observed owner uid {}, mode {mode:03o}, type {ty}; {expected}",
+                    "{}: integrity check failed: observed owner uid {}, mode {mode:03o}, type {ty}; {expected}{fix}",
                     it.path.display(),
                     m.uid()
                 ),

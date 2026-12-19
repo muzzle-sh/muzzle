@@ -16,9 +16,9 @@ fn err(spec: &'static str, message: String) -> PolicyError {
     }
 }
 
-/// Walk up from `cwd` to the first directory containing `airlock.toml` or `.git`, stopping before
+/// Walk up from `cwd` to the first directory containing `muzzle.toml` or `.git`, stopping before
 /// `home` and at `/` (POL-ROOT-001 to POL-ROOT-003).
-// @spec POL-ROOT-001, POL-ROOT-002, POL-ROOT-003
+// @spec POL-ROOT-001, POL-ROOT-002, POL-ROOT-003, POL-LEG-004
 pub fn discover_project_root(cwd: &Path, home: &Path) -> Result<PathBuf, PolicyError> {
     let cwd = fs::canonicalize(cwd).map_err(|e| {
         err(
@@ -34,7 +34,8 @@ pub fn discover_project_root(cwd: &Path, home: &Path) -> Result<PathBuf, PolicyE
             break;
         }
         let marked = |n: &str| fs::symlink_metadata(d.join(n)).is_ok();
-        if marked("airlock.toml") || marked(".git") {
+        // `airlock.toml`: the old name, so POL-LEG-002 can name it (POL-LEG-004).
+        if marked("muzzle.toml") || marked("airlock.toml") || marked(".git") {
             root = d.to_path_buf();
             break;
         }
@@ -47,7 +48,7 @@ pub fn discover_project_root(cwd: &Path, home: &Path) -> Result<PathBuf, PolicyE
         return Err(err(
             "POL-ROOT-003",
             format!(
-                "project root {} is the home directory, `/`, or an ancestor of home; run airlock inside a project",
+                "project root {} is the home directory, `/`, or an ancestor of home; run muzzle inside a project",
                 root.display()
             ),
         ));
