@@ -120,6 +120,7 @@ Terms used throughout:
 - [x] **CLI-DOC-004**: For each active credential whose source is `os-store:`, `doctor` shall check without any OS dialog whether this muzzle build can read the item, and shall print `stored, but this muzzle build can't read it: run muzzle secret set <name>` when it can't, or `not stored: run muzzle secret set <name>` when it is missing.
 - [x] **CLI-DOC-005**: When the only reason a session can't start is that the current directory isn't inside a project (POL-ROOT-003), `doctor` shall end with `muzzle is set up. cd into a project folder to start a session there.` instead of asking to fix items.
 - [x] **CLI-DOC-006**: When a session can start but a bound OS-store secret is missing or unreadable by this build (CLI-DOC-004), `doctor` shall end with `A session can start here, but muzzle can't supply: <names>. Run muzzle secret set <name> for each.` instead of `A session can start here.`
+- [x] **CLI-DOC-007**: On Linux, `doctor` shall probe afresh for a private `/tmp` (LNX-TMP-001), without writing the cache, and print `private /tmp: available`, or `private /tmp: unavailable` with the reason; where the reason is Ubuntu's AppArmor restriction, it shall print the profile for the running executable's path and the commands that install and load it.
 
 ## Built-in Base Layer and Presets
 

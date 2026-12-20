@@ -123,6 +123,8 @@ pub struct LinuxSandbox {
     notify: bool,
     wait_killable_recv: bool,
     tmp: PathBuf,
+    /// The private `/tmp` the child sets up (LNX-TMP-002).
+    private_tmp: Option<crate::privtmp::Plan>,
     cfg: NotifyConfig,
     supervisor: Option<Supervisor>,
 }
@@ -168,6 +170,23 @@ impl LinuxSandbox {
             add(Path::new(p), write);
         }
         add(&spec.tmp_dir, write);
+        // @spec LNX-TMP-002
+        let mut warnings = layers.warnings.clone();
+        let private_tmp = if spec.private_tmp {
+            match crate::privtmp::Plan::new(&spec.tmp_dir) {
+                Ok(p) => {
+                    // Opened in the child after the mounts: the private /tmp.
+                    add(Path::new("/tmp"), write);
+                    Some(p)
+                }
+                Err(e) => {
+                    warnings.push(format!("private /tmp not set up: {e}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         if let Some(pty) = &spec.pty_slave {
             add(pty, write);
         }
@@ -205,10 +224,13 @@ impl LinuxSandbox {
         if layers.notify {
             mechanisms.push("seccomp user notification".to_string());
         }
+        if private_tmp.is_some() {
+            mechanisms.push("private /tmp (user namespace)".to_string());
+        }
         let applied = Applied {
             mechanisms,
             skipped,
-            warnings: layers.warnings.clone(),
+            warnings,
             lost: layers.lost.clone(),
         };
         let sb = LinuxSandbox {
@@ -218,6 +240,7 @@ impl LinuxSandbox {
             notify: layers.notify,
             wait_killable_recv: layers.wait_killable_recv,
             tmp: spec.tmp_dir.clone(),
+            private_tmp,
             cfg,
             supervisor: None,
         };
@@ -339,9 +362,12 @@ fn recv_listener(sock: RawFd) -> std::io::Result<OwnedFd> {
 }
 
 impl ChildSandbox for LinuxSandbox {
-    // @spec LNX-SC-015, LNX-FS-001, LNX-SC-016
+    // @spec LNX-SC-015, LNX-FS-001, LNX-SC-016, LNX-TMP-002
     fn apply_in_child(&self, handshake: RawFd) -> Result<(), i32> {
         unsafe {
+            if let Some(p) = &self.private_tmp {
+                p.apply()?;
+            }
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(errno());
             }

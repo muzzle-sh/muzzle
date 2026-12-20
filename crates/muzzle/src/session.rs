@@ -521,6 +521,8 @@ impl Hub {
                 .unwrap_or("")
                 .ends_with("/git-receive-pack")
         {
+            // Unreadable: every class but `protected_rewrite`, so it asks rather than refuses.
+            // @spec GATE-PUSH-004
             let all = vec![
                 PushKind::Delete,
                 PushKind::ProtectedRef,
@@ -1039,6 +1041,15 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         eprint(&format!("muzzle: cannot block signals: {e}\n"));
         return exit::PRESPAWN;
     }
+    // The loopback and /tmp snapshots (MAC-NET-007, MAC-FS-008), taken on a thread while the
+    // rest of setup runs, before anything of the session exists.
+    #[cfg(target_os = "macos")]
+    let snapshots = std::thread::spawn(|| {
+        (
+            sandbox_macos::loopback::closed_ports().ok(),
+            sandbox_macos::tmp::existing(),
+        )
+    });
     let interactive = interactive::interactive(terminal.as_ref(), args.non_interactive);
     let session_id = ulid::Ulid::new().to_string();
     let sigil = match crate::random::sigil_from(crate::random::os_random) {
@@ -1472,10 +1483,17 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         pty_pair.as_ref().map(|p| p.slave_path.clone()),
     );
     spec.unsafe_no_kernel_sandbox = args.unsafe_no_kernel_sandbox;
-    // Before anything of the session listens (MAC-NET-007).
     #[cfg(target_os = "macos")]
     {
-        spec.loopback_closed = sandbox_macos::loopback::closed_ports().ok();
+        (spec.loopback_closed, spec.tmp_existing) = snapshots.join().unwrap_or((None, None));
+    }
+    // A private /tmp where user namespaces work, unless a grant already covers /tmp.
+    // @spec LNX-TMP-001
+    #[cfg(target_os = "linux")]
+    {
+        spec.private_tmp = !args.unsafe_no_kernel_sandbox
+            && !sandbox_linux::privtmp::conflicts(&spec)
+            && sandbox_linux::privtmp::available(&loc.state_dir).is_ok();
     }
     let claude = policy
         .presets
@@ -2107,6 +2125,8 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     let _ = sandbox_core::audit::store::prune(&sessions_dir, SystemTime::now(), set.retention);
     #[cfg(target_os = "linux")]
     let _ = std::fs::remove_dir_all(&tmp_dir);
+    #[cfg(target_os = "linux")]
+    sandbox_linux::privtmp::remove(&tmp_dir);
     // Emptied now, outside pre-spawn setup, so the next session's claim finds it empty.
     #[cfg(target_os = "macos")]
     claim.empty_tmp();

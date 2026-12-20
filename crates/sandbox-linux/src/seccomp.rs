@@ -110,6 +110,13 @@ pub mod sys {
     pub const INIT_MODULE: Nr = both(175, 105);
     pub const FINIT_MODULE: Nr = both(313, 273);
     pub const DELETE_MODULE: Nr = both(176, 106);
+    pub const OPEN_TREE: Nr = both(428, 428);
+    pub const MOVE_MOUNT: Nr = both(429, 429);
+    pub const FSOPEN: Nr = both(430, 430);
+    pub const FSCONFIG: Nr = both(431, 431);
+    pub const FSMOUNT: Nr = both(432, 432);
+    pub const FSPICK: Nr = both(433, 433);
+    pub const MOUNT_SETATTR: Nr = both(442, 442);
     pub const CLONE: Nr = both(56, 220);
     pub const CLONE3: Nr = both(435, 435);
     pub const PIDFD_OPEN: Nr = both(434, 434);
@@ -137,7 +144,7 @@ pub mod sys {
     pub const RT_TGSIGQUEUEINFO: Nr = both(297, 240);
 }
 
-/// The syscalls denied outright (LNX-SC-005).
+/// The syscalls denied outright (LNX-SC-005, LNX-SC-017).
 pub const DENIED: &[Nr] = &[
     sys::IO_URING_SETUP,
     sys::IO_URING_ENTER,
@@ -168,6 +175,14 @@ pub const DENIED: &[Nr] = &[
     sys::INIT_MODULE,
     sys::FINIT_MODULE,
     sys::DELETE_MODULE,
+    // The new mount API (LNX-SC-017): the private /tmp runs in a user namespace.
+    sys::OPEN_TREE,
+    sys::MOVE_MOUNT,
+    sys::FSOPEN,
+    sys::FSCONFIG,
+    sys::FSMOUNT,
+    sys::FSPICK,
+    sys::MOUNT_SETATTR,
 ];
 
 /// Every `CLONE_NEW*` flag (LNX-SC-006).

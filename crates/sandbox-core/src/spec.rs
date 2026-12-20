@@ -24,6 +24,11 @@ pub struct SandboxSpec {
     /// macOS: the loopback ports closed to direct connects (MAC-NET-007); `None` when the
     /// snapshot couldn't be taken, so loopback stays closed except the proxy and `loopback_ports`.
     pub loopback_closed: Option<Vec<u16>>,
+    /// macOS: the top-level entries of `/private/tmp` at session start (MAC-FS-008); `None`
+    /// keeps `/tmp` sealed.
+    pub tmp_existing: Option<Vec<PathBuf>>,
+    /// Linux: give the session a private `/tmp` in a user namespace (LNX-TMP-002).
+    pub private_tmp: bool,
     pub unix_sockets: Vec<PathBuf>,
     pub posix_shm: bool,
     /// `[terminal] new_ptys`: the agent may create ptys and open their slaves (LNX-FS-010, MAC-BASE-014).
@@ -73,6 +78,8 @@ impl SandboxSpec {
                 .collect(),
             loopback_ports: p.network.loopback_ports.iter().map(|r| r.value).collect(),
             loopback_closed: None,
+            tmp_existing: None,
+            private_tmp: false,
             unix_sockets: p
                 .network
                 .unix_sockets

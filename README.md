@@ -41,12 +41,13 @@ No SDK, no code changes, no Docker, and no LLM guardrail that can be talked out 
   when you've walked away.
 - **Namespace-free containment.** On Linux every `connect()` is trapped with seccomp user
   notification and made by the supervisor on a duplicate of the socket: no check-then-use race,
-  and no need for unprivileged user namespaces or bubblewrap. On both OSes `~/.ssh`, `~/.aws`, the
+  and no need for unprivileged user namespaces or bubblewrap (where they're allowed, a session
+  also gets a private `/tmp`). On both OSes `~/.ssh`, `~/.aws`, the
   Keychain and everything outside the project and its tools stay closed at the kernel.
 
 **See it stop an attack:** a hijacked agent tries to read `~/.ssh/id_ed25519`, send
 `$GITHUB_TOKEN` to an attacker's host, and `git push --force`. The read is denied, the token it
-holds is a placeholder, the host is blocked, and the force push stops at a prompt. Run it yourself
+holds is a placeholder, the host is blocked, and the force push to `main` is refused without asking. Run it yourself
 with [`demo/record.sh`](demo/record.sh), no API keys needed.
 
 ## Quickstart
@@ -181,6 +182,12 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
   is fixed at start, so it closes the loopback ports in use then and the sensitive service ports
   (databases, caches, Docker); a service that starts later on another port is open to the agent.
   Linux checks every connect.
+- **macOS: a file a host program creates in `/tmp` during a session is readable by the agent.**
+  The agent can create and use its own files in `/tmp`; everything that was there when the
+  session started stays sealed, and nothing in `/tmp` it didn't create can be changed. Your
+  per-user temp folder stays sealed. On Linux a session gets a private `/tmp` instead, where
+  unprivileged user namespaces are allowed (on Ubuntu 23.10+ that needs muzzle's AppArmor
+  profile, which the `.deb` installs; `muzzle doctor` shows how otherwise).
 - **macOS: sandboxed processes can listen on all interfaces.** Seatbelt can't limit the bind
   address, so a process may accept connections from the LAN on a port it binds. Outbound traffic
   stays confined to the proxy and loopback.

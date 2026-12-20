@@ -698,6 +698,58 @@ fn net_001_007_open_loopback_minus_closed_ports() {
     assert!(!p.text.contains("(remote udp"));
 }
 
+// @spec MAC-FS-008
+#[test]
+fn fs_008_tmp_new_entries_only() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().canonicalize().unwrap();
+    let mut s = spec_with(&dir);
+    let a = PathBuf::from("/private/tmp/host-a");
+    let b = PathBuf::from("/private/tmp/host b");
+    s.tmp_existing = Some(vec![a.clone(), b.clone()]);
+    let f = forms(&generate(&s, &slot(), &host()).text);
+    let pos = |pred: &dyn Fn(&String) -> bool| f.iter().position(pred);
+    let open = pos(&|x| {
+        x.starts_with("(allow file-read* file-write* process-exec*")
+            && x.contains("(subpath \"/private/tmp\")")
+    })
+    .expect("tmp grant");
+    let sealed = pos(&|x| {
+        x.starts_with("(deny file-read* file-write* process-exec* (with no-log)")
+            && x.contains("(literal \"/private/tmp\")")
+    })
+    .expect("existing entries sealed");
+    for p in [&a, &b] {
+        assert!(f[sealed].contains(&format!("(subpath {})", q(p))), "{p:?}");
+    }
+    let kinds = pos(&|x| {
+        x.starts_with("(deny file-write-create (with no-log)")
+            && x.contains("(require-not (vnode-type REGULAR-FILE DIRECTORY))")
+    })
+    .expect("only files and directories");
+    assert!(open < sealed && open < kinds, "{f:?}");
+    // The grant comes before the policy's own grants, so those still win inside /tmp.
+    let grant = pos(&|x| x.starts_with("(allow") && x.contains(dir.to_str().unwrap())).unwrap();
+    assert!(sealed < grant, "{f:?}");
+
+    // No snapshot, or a grant already covering /tmp: nothing about /tmp.
+    for spec in [
+        SandboxSpec {
+            tmp_existing: None,
+            ..s.clone()
+        },
+        // A grant of `/` covers /tmp and exists on every OS the generator runs on.
+        SandboxSpec {
+            read: [s.read.clone(), vec![PathBuf::from("/")]].concat(),
+            ..s.clone()
+        },
+    ] {
+        let t = generate(&spec, &slot(), &host()).text;
+        assert!(!t.contains("(literal \"/private/tmp\")"), "{t}");
+        assert!(!t.contains("vnode-type"), "{t}");
+    }
+}
+
 // @spec MAC-NET-002
 #[test]
 fn net_002_unix_socket_outbound() {

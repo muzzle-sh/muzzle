@@ -18,4 +18,6 @@ pub mod sandbox;
 #[cfg(target_os = "macos")]
 pub mod slots;
 #[cfg(target_os = "macos")]
+pub mod tmp;
+#[cfg(target_os = "macos")]
 pub mod track;

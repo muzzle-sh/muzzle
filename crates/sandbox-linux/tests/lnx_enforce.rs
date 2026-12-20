@@ -462,6 +462,58 @@ mod lnx {
         assert!(denied(&r[10]), "no write to /proc: {r:?}");
     }
 
+    // Where user namespaces work: the agent's /tmp is its own, empty of the host's entries, with
+    // {tmp} still at its path, and the agent's uid unchanged. Elsewhere the probe says why.
+    // @spec LNX-TMP-001, LNX-TMP-002, LNX-TMP-003
+    pub fn tmp_001_002_003_private_tmp() {
+        if let Err(why) = sandbox_linux::privtmp::probe() {
+            eprintln!("private /tmp unavailable here ({why}); only the probe was checked");
+            return;
+        }
+        let mut s = session();
+        // A grant beneath /tmp turns the private /tmp off (it would hide the grant)...
+        let mut spec = s.spec();
+        spec.private_tmp = true;
+        assert!(
+            sandbox_linux::privtmp::conflicts(&spec),
+            "scratch is under /tmp"
+        );
+        // ...so this session's scratch lives elsewhere.
+        let outside = tempfile::tempdir_in(std::env::var("HOME").unwrap()).unwrap();
+        s.scratch = canon(outside.path());
+        let u = unique();
+        let host = PathBuf::from(format!("/tmp/mz-host-{u}"));
+        std::fs::write(&host, "host").unwrap();
+        let mut spec = s.spec();
+        spec.private_tmp = true;
+        assert!(!sandbox_linux::privtmp::conflicts(&spec));
+        let (_st, r) = s.run(
+            &spec,
+            &format!(
+                "create /tmp/mz-own-{u}; read /tmp/mz-own-{u}; read {h}; create {t}/f; uid; ls /tmp",
+                h = host.display(),
+                t = s.tmp.display()
+            ),
+        );
+        let _ = std::fs::remove_file(&host);
+        assert_eq!(&r[0..2], &["ok", "ok"], "its own /tmp: {r:?}");
+        assert_eq!(
+            r[2], "errno 2",
+            "the host's /tmp entries aren't there: {r:?}"
+        );
+        assert_eq!(r[3], "ok", "{{tmp}} at its path: {r:?}");
+        assert_eq!(r[4], format!("ok {}", unsafe { libc::getuid() }), "{r:?}");
+        assert!(r[5].starts_with("ok"), "{r:?}");
+        let root = sandbox_linux::privtmp::root(&s.tmp);
+        assert!(
+            root.join(format!("mz-own-{u}")).exists(),
+            "kept in the tmp root, not the host's /tmp"
+        );
+        assert!(!PathBuf::from(format!("/tmp/mz-own-{u}")).exists());
+        sandbox_linux::privtmp::remove(&s.tmp);
+        assert!(!root.exists(), "removed with the session");
+    }
+
     // @spec LNX-FS-008
     pub fn fs_008_tmpdir() {
         let s = session();
@@ -1364,6 +1416,7 @@ mod lnx {
             t!(fs_004_base_grants),
             t!(fs_005_only_the_session_pty_slave),
             t!(fs_006_007_011_proc_tree_no_tmp_no_shm),
+            t!(tmp_001_002_003_private_tmp),
             t!(fs_008_tmpdir),
             t!(fs_009_posix_shm_opt_in),
             t!(fs_010_new_ptys_opt_in),

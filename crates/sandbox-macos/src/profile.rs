@@ -325,7 +325,7 @@ fn subpaths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> String {
 
 /// Generate the profile.
 // @spec MAC-BASE-001, MAC-BASE-002, MAC-BASE-003, MAC-BASE-004, MAC-BASE-005, MAC-BASE-006, MAC-BASE-007, MAC-BASE-008, MAC-BASE-009, MAC-BASE-010, MAC-BASE-011, MAC-BASE-012, MAC-BASE-014, MAC-BASE-015, MAC-BASE-017
-// @spec MAC-FS-001, MAC-FS-002, MAC-FS-003, MAC-FS-004, MAC-FS-005, MAC-FS-006, MAC-NET-001, MAC-NET-002, MAC-NET-003, MAC-NET-004, MAC-NET-005, MAC-SLOT-005
+// @spec MAC-FS-001, MAC-FS-002, MAC-FS-003, MAC-FS-004, MAC-FS-005, MAC-FS-006, MAC-FS-008, MAC-NET-001, MAC-NET-002, MAC-NET-003, MAC-NET-004, MAC-NET-005, MAC-SLOT-005
 // @spec MAC-ESC-001, MAC-ESC-002, MAC-ESC-003, MAC-ESC-004, MAC-ESC-005
 pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     let mut skipped = vec![];
@@ -426,6 +426,28 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
         line(format!(
             "(allow file-read* (literal {}))",
             ps(&t.join("xcrun_db"))
+        ));
+    }
+
+    // @spec MAC-FS-008
+    let tmp = Path::new("/private/tmp");
+    if let Some(existing) = &spec.tmp_existing
+        && !read.iter().chain(&write).any(|g| tmp.starts_with(g))
+    {
+        line("; /tmp: new entries only; what was there at start stays sealed".into());
+        line(format!(
+            "(allow file-read* file-write* process-exec* (subpath {}))",
+            ps(tmp)
+        ));
+        // `(with no-log)`: a plain deny under `(deny default)` is dropped (MAC-NET-007).
+        line(format!(
+            "(deny file-read* file-write* process-exec* (with no-log) (literal {}){})",
+            ps(tmp),
+            subpaths(existing.iter().map(PathBuf::as_path))
+        ));
+        line(format!(
+            "(deny file-write-create (with no-log) (require-all (subpath {}) (require-not (vnode-type REGULAR-FILE DIRECTORY))))",
+            ps(tmp)
         ));
     }
 

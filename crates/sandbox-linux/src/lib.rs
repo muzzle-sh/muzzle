@@ -12,6 +12,8 @@ pub mod landlock;
 #[cfg(target_os = "linux")]
 pub mod notify;
 #[cfg(target_os = "linux")]
+pub mod privtmp;
+#[cfg(target_os = "linux")]
 pub mod sandbox;
 pub mod seccomp;
 pub mod secret_service;

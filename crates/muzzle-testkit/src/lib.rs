@@ -359,6 +359,8 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
             },
             "truncate" => res(libc::truncate(cs(w[1]).as_ptr(), 0) as _),
             "link" => res(libc::link(cs(w[1]).as_ptr(), cs(w[2]).as_ptr()) as _),
+            "symlink" => res(libc::symlink(cs(w[1]).as_ptr(), cs(w[2]).as_ptr()) as _),
+            "mkdir" => res(libc::mkdir(cs(w[1]).as_ptr(), 0o755) as _),
             "rename" => res(libc::rename(cs(w[1]).as_ptr(), cs(w[2]).as_ptr()) as _),
             "exec" => {
                 let args: Vec<CString> = w[1..].iter().map(|a| cs(a)).collect();
@@ -458,6 +460,7 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                     .collect();
                 format!("ok {}", v.join(","))
             }
+            "uid" => format!("ok {}", libc::getuid()),
             "ids" => format!(
                 "ok {},{},{},{}",
                 libc::getpid(),

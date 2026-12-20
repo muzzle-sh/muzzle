@@ -1628,3 +1628,31 @@ fn base_005_006_per_session_caches() {
         5
     );
 }
+
+// The AppArmor fix pastes as a working heredoc: the profile for the given path, ended by a
+// flush-left EOF, then the reload.
+// @spec CLI-DOC-007, LNX-TMP-004
+#[cfg(target_os = "linux")]
+#[test]
+fn doc_007_private_tmp_fix() {
+    let fix = muzzle_cli::cmds::private_tmp_fix(std::path::Path::new("/opt/x/muzzle"));
+    let lines: Vec<&str> = fix.lines().collect();
+    let start = lines
+        .iter()
+        .position(|l| *l == "sudo tee /etc/apparmor.d/muzzle >/dev/null <<'EOF'")
+        .expect("heredoc");
+    let end = lines
+        .iter()
+        .position(|l| *l == "EOF")
+        .expect("flush-left EOF");
+    let body = lines[start + 1..end].join("\n");
+    assert!(
+        body.contains("profile muzzle /opt/x/muzzle flags=(unconfined) {"),
+        "{body}"
+    );
+    assert!(body.contains("  userns,"), "{body}");
+    assert_eq!(
+        lines[end + 1],
+        "sudo apparmor_parser -r /etc/apparmor.d/muzzle"
+    );
+}

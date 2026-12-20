@@ -198,8 +198,8 @@ pub fn is_ancestor(gitdir: &Path, old: &str, new: &str, limits: WalkLimits) -> O
     Some(false)
 }
 
-/// The push classes of `commands` (GATE-PUSH-005/006/008).
-// @spec GATE-PUSH-005, GATE-PUSH-006, GATE-PUSH-008
+/// The push classes of `commands` (GATE-PUSH-005/006/008/013).
+// @spec GATE-PUSH-005, GATE-PUSH-006, GATE-PUSH-008, GATE-PUSH-013
 pub fn classify(
     commands: &[Command],
     gitdir: &Path,
@@ -213,17 +213,21 @@ pub fn classify(
         }
     };
     for c in commands {
-        if zero(&c.new) {
+        let delete = zero(&c.new);
+        let protected = protected.iter().any(|p| super::glob_match(p, &c.refname));
+        let forced =
+            !zero(&c.old) && !delete && is_ancestor(gitdir, &c.old, &c.new, limits) != Some(true);
+        if delete {
             add(PushKind::Delete);
         }
-        if protected.iter().any(|p| super::glob_match(p, &c.refname)) {
+        if protected {
             add(PushKind::ProtectedRef);
         }
-        if !zero(&c.old)
-            && !zero(&c.new)
-            && is_ancestor(gitdir, &c.old, &c.new, limits) != Some(true)
-        {
+        if forced {
             add(PushKind::NonFastForward);
+        }
+        if protected && (delete || forced) {
+            add(PushKind::ProtectedRewrite);
         }
     }
     out

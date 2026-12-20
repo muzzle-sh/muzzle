@@ -141,7 +141,8 @@ unknown = "prompt"
 
 Rules for individual requests, on hosts muzzle inspects. `match` takes `host` (required) and
 optionally `methods`, `path` (`*` within a segment, `**` across), `graphql` (`"mutation"` or
-`"query"`) and `git_push` (`"delete"`, `"protected_ref"` or `"non_fast_forward"`). `class` is
+`"query"`) and `git_push` (`"delete"`, `"protected_ref"`, `"non_fast_forward"` or `"protected_rewrite"`, a force
+push or delete on a protected branch). `class` is
 `read`, `write` or `destructive`. `action` is `allow`, `prompt` or `deny`.
 
 When several rules match, the strictest wins: deny, then prompt, then allow. An `allow` rule never

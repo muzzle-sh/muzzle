@@ -56,6 +56,7 @@ Terms used throughout:
 
   After them it shall emit only the slot temp dir grant (MAC-FS-004), the slot marker read rule and the `[terminal] new_ptys` grants. The slot dir lies inside the protected state dir (POL-PROT-002), so these grants must follow its deny to take effect.
 - [x] **MAC-FS-006**: The profile shall mark denials of known-noisy probes with `(with no-log)`.
+- [x] **MAC-FS-008**: Before the agent starts, the system shall record the names of the top-level entries of `/private/tmp`. When it has them, there are at most 4096, and no policy grant covers `/private/tmp`, the profile shall allow `file-read*`, `file-write*` and `process-exec*` on `(subpath "/private/tmp")`, then deny them `(with no-log)` on `(literal "/private/tmp")` and on `(subpath …)` of each recorded entry, and deny `(with no-log)` `file-write-create` beneath `/private/tmp` of anything but a regular file or directory; otherwise it shall grant nothing under `/private/tmp`.
 
 ## Profile: Network
 

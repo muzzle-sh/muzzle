@@ -100,6 +100,13 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
   - the `new_ptys` grants.
 
   The slot dir lives inside the state dir, and POL protects the whole state dir. A slot grant placed before that deny would be shadowed, leaving `TMPDIR` unwritable and the marker unreadable.
+- **Shared `/tmp`, new entries only.** Agents hard-code `/tmp` (`uvicorn … > /tmp/server.log`, `/tmp/test.sh`) and ignore `TMPDIR`, and Seatbelt can't redirect a path, so a sealed `/tmp` was a recurring false denial (a dev server that never started because its log couldn't be written). The sandbox can't tell who created a file, so it works from a snapshot, as loopback does:
+  1. Before the agent starts, muzzle lists the top level of `/private/tmp` (names only, `lstat`-free `readdir`).
+  2. The profile allows `file-read*`, `file-write*` and `process-exec*` on `(subpath "/private/tmp")`, then denies them `(with no-log)` on `(literal "/private/tmp")` (no listing, no `chmod` of `/tmp` itself) and on `(subpath …)` of every listed entry, and denies `file-write-create` of anything but `(vnode-type REGULAR-FILE DIRECTORY)` beneath it.
+  3. So the agent creates, reads, writes, runs, renames and removes its own files and folders; it can't read, change, remove, rename or plant inside anything that was there, and it can't make a symlink, hard link or fifo (a symlink at a predictable name would redirect a host program's later write; a hard link would give a sealed file a second path). Verified with `sandbox-exec`, every case above.
+  - **Residual:** a file a host program creates in `/tmp` during the session is readable by the agent, though not changeable. Most macOS programs use the per-user temp dir under `/private/var/folders`, which stays sealed.
+  - **Skipped** (`/tmp` stays sealed, as before) when the listing fails or has more than 4096 entries, and when a policy grant already covers `/private/tmp`, whose explicit grant the snapshot denies must not override.
+  - Files the agent leaves in `/tmp` outlive the session, as they would outside muzzle.
 - **xcrun's tool-path cache.** `/private/var/folders` stays denied, except `file-read*` on exactly `<canonical Darwin user temp dir>/xcrun_db` (`confstr(_CS_DARWIN_USER_TEMP_DIR)`). The first `confstr` in a process costs 0.6–1.1 ms (libSystem's dirhelper), so the result is cached in `<state dir>/darwin-user-temp` and revalidated each session with one `lstat`: a directory owned by the user, not a symlink, under `/private/var/folders`. An invalid or missing cache is resolved again and rewritten. Without it every `git`/`clang` shim run through xcrun fails to read its cache and tries to rewrite it. Writing stays denied: the cache maps tool names to paths, so a writable cache would let the agent redirect later `xcrun` lookups outside the sandbox.
 - **No-log denies.** `(with no-log)` on known-noisy denials (`/private/var/folders` probes, Spotlight metadata, preference probes, and libSystem's startup probes: `/dev/dtracehelper`, `kern.bootargs`, `security.mac.lockdown_mode_state`, `hw.ephemeral_storage`) keeps `sandboxd`/`logd` cost out of hot paths.
 
@@ -148,6 +155,7 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
 | Wildcard bind and inbound LAN connections | **Allowed.** Seatbelt can't restrict to loopback. | Documented (D3). Linux rewrites wildcard binds to loopback. |
 | Reading other same-uid processes' environment (`KERN_PROCARGS2`) | **Allowed.** No Seatbelt control. | Documented (D2). CRED warns when a managed secret appears in an ancestor's environment, and supports non-environment secret sources. The supervisor zeroes its own initial environment strings (PROC). |
 | `/proc/<pid>/environ` equivalent closed | n/a | — |
+| Loopback services and `/tmp` files that appear mid-session | **Reachable / readable.** The profile is fixed at start, so both are snapshots (MAC-NET-007, MAC-FS-008). | Documented in README. Linux checks loopback per connect; Linux `/tmp` is still sealed (TODO: per-open mediation or a private tmpfs). |
 
 ## Decisions & Alternatives
 

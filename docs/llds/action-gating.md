@@ -64,7 +64,7 @@ reason  = "Deleting GitHub resources"
 | `methods` | Optional list of HTTP methods. Omitted means any method. |
 | `path` | Optional glob over the URL path (no query): `*` matches within one segment, `**` across segments. Matching is on the percent-decoded path after dot-segment removal. A path containing an encoded slash (`%2F`) or an encoded NUL (`%00`) is ambiguous: it never matches a rule whose action is `allow`, and always matches `prompt` and `deny` rules whose host and methods match. |
 | `graphql` | Optional `"mutation"` or `"query"` (*GraphQL classification*). |
-| `git_push` | Optional: `"delete"`, `"protected_ref"` or `"non_fast_forward"` (*Git push classification*). |
+| `git_push` | Optional: `"delete"`, `"protected_ref"`, `"non_fast_forward"` or `"protected_rewrite"` (*Git push classification*). |
 
 A gate rule whose `match` uses `methods`, `path`, `graphql` or `git_push` is an **inspection rule**, and makes EGR intercept its host. A rule with `graphql` or `git_push` also makes GATE ask EGR to buffer a request-body prefix (*Body buffering*).
 
@@ -122,6 +122,7 @@ The REST API gets the same line. Write requests (`POST`, `PATCH`, `PUT`) to `api
 | `git-push-delete` | git hosts, `git_push = "delete"` | destructive | prompt |
 | `git-push-protected` | git hosts, `git_push = "protected_ref"` | destructive | prompt |
 | `git-push-force` | git hosts, `git_push = "non_fast_forward"` | destructive | prompt |
+| `git-push-protected-rewrite` | git hosts, `git_push = "protected_rewrite"` | destructive | **deny** |
 | `chat-webhooks` | `POST` to `hooks.slack.com`, `discord.com` path `/api/webhooks/**`, `api.telegram.org` | write | prompt |
 
 - **Git hosts** are `github.com`, `gitlab.com` and `bitbucket.org`, plus any exact host listed in `[gating] git_hosts` (user and managed layers).
@@ -135,12 +136,13 @@ A git smart-HTTP push is `POST <repo>/git-receive-pack`. GATE decodes the body (
 - **Signed pushes.** A `push-cert` block (`push-cert NUL <caps>` … `push-cert-end`) carries the commands inside the certificate. They are parsed from there.
 - **End of section.** The section ends at the first flush packet (`0000`). Push options after it are ignored. The pack data follows and streams through.
 - **Probe.** A body that is exactly `0000` (git's probe for large pushes) has no commands and is allowed.
-- A malformed command section, or one over 64 KiB, makes **every** `git_push` rule match.
+- A malformed command section, or one over 64 KiB, makes every `git_push` rule match except `protected_rewrite`, so it prompts rather than being refused outright (a large tag push isn't refused for its size).
 
 Each command is classified:
 - **`delete`:** new-oid is all zeros.
 - **`protected_ref`:** the ref matches a protected pattern.
 - **`non_fast_forward`:** old-oid is non-zero and isn't an ancestor of new-oid. Decided by the ancestry walk below.
+- **`protected_rewrite`:** one command is both `protected_ref` and `delete` or `non_fast_forward`: rewriting or deleting `main` or another protected branch. Its built-in rule denies without asking. An agent has no routine reason to do it, and a prompt for it is the babysitting muzzle exists to remove (and when unattended, a 60-second wait that ends in a denial anyway). The refusal names the rule; a person who means it runs the push outside the session, or sets the rule's action to `prompt` in their user config.
 - **`foreign_repo`:** the push goes to a repository that isn't one of the project's remotes (below). Unlike the others, this is decided per request, not per command.
 
 #### Pushes outside the project's remotes

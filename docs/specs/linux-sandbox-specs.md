@@ -28,7 +28,14 @@ Terms used throughout:
   - **write:** `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx`, and `{tmp}`.
 - [x] **LNX-FS-005**: While the session is interactive, the system shall grant write access to the session's own pty slave device and to no other entry under `/dev/pts`.
 - [x] **LNX-FS-006**: The system shall grant read access to `/proc` as a tree, so that the agent and every descendant can read its own `/proc/self`.
-- [x] **LNX-FS-007**: The base layer shall not grant `/tmp` or `/dev/shm`, nor write access to `/proc`.
+- [x] **LNX-FS-007**: The base layer shall not grant the host's `/tmp` or `/dev/shm`, nor write access to `/proc`.
+
+## Private /tmp
+
+- [x] **LNX-TMP-001**: At session start, unless muzzle runs as uid 0 or a policy grant other than `{tmp}` is at, above or beneath `/tmp` (a project in `/tmp` would vanish), the system shall decide whether a private `/tmp` is available from a cache in the state dir holding the result under a key of the boot id, `kernel.apparmor_restrict_unprivileged_userns`, the modification time of `/etc/apparmor.d/muzzle` (or its absence) and muzzle's executable path, and otherwise by forking a probe that performs LNX-TMP-002 steps on a throwaway directory, then cache the result.
+- [x] **LNX-TMP-002**: Where a private `/tmp` is available, the supervisor shall create `<{tmp}>.root` (mode 0700) containing an empty directory named like `{tmp}`, and the pre-exec child shall, before `PR_SET_NO_NEW_PRIVS`: `unshare(CLONE_NEWUSER | CLONE_NEWNS)`, write `deny` to `/proc/self/setgroups` and map only its own uid and gid, make all mounts private recursively, open `{tmp}` with `O_PATH`, bind-mount `<{tmp}>.root` onto `/tmp`, and bind-mount `{tmp}` onto its own path beneath it; Landlock shall then grant `/tmp` write access. If any step fails, the child shall fail the spawn with a report.
+- [x] **LNX-TMP-003**: When a session with a private `/tmp` ends, the system shall remove `<{tmp}>.root` with `{tmp}`.
+- [x] **LNX-TMP-004**: The `.deb` package shall install `/etc/apparmor.d/muzzle`, a profile for `/usr/bin/muzzle` that allows `userns`, and load it on install when `apparmor_parser` is present.
 - [x] **LNX-FS-011**: A sandboxed process shall be unable to read `/proc/<pid>/environ`, `/proc/<pid>/mem` or `/proc/<pid>/maps` of a same-uid process outside the session.
 - [x] **LNX-FS-008**: The system shall set `TMPDIR` in the agent's environment to `{tmp}`.
 - [x] **LNX-FS-010**: Where the resolved policy sets `[terminal] new_ptys = true`, the system shall grant `/dev/pts` with every handled right.
@@ -58,6 +65,7 @@ Terms used throughout:
 - [x] **LNX-SC-010**: While the Landlock ABI is below 3, the seccomp filter shall deny `open`, `openat` and `creat` calls whose flags combine `O_TRUNC` with access mode `O_RDONLY`, and shall return `ENOSYS` for `openat2`.
 - [x] **LNX-SC-011**: The seccomp filter shall deny `ioctl` with command `TIOCSTI` or `TIOCLINUX`.
 - [x] **LNX-SC-012**: While the Landlock ABI is below 6, the seccomp filter shall deny `ioctl` with command `FIOSETOWN` or `SIOCSPGRP`, and `fcntl` with command `F_SETOWN` or `F_SETOWN_EX`.
+- [x] **LNX-SC-017**: The seccomp filter shall deny `fsopen`, `fsconfig`, `fsmount`, `fspick`, `move_mount`, `open_tree` and `mount_setattr`.
 - [x] **LNX-SC-013**: The seccomp filter shall deny `prlimit64`, `setpriority`, `sched_setaffinity`, `sched_setscheduler`, `sched_setparam`, `sched_setattr` and `ioprio_set` calls whose target pid or `who` argument is not 0.
 - [x] **LNX-SC-014**: The seccomp filter shall trap `connect`, `bind` and `listen` to the supervisor. While the Landlock ABI is below 6, it shall also trap `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo` and `rt_tgsigqueueinfo`.
 - [x] **LNX-SC-015**: In the pre-exec child, the system shall apply, in order: `PR_SET_NO_NEW_PRIVS`, Landlock `restrict_self`, and the seccomp filter with `SECCOMP_FILTER_FLAG_NEW_LISTENER`, plus `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` where supported. It shall then pass the listener fd to the supervisor and `exec` only after the supervisor confirms that notification handling has started.

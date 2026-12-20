@@ -1,3 +1,4 @@
 /target
 compat/results/
 bench/results/*.json
+.DS_Store

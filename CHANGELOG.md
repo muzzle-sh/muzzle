@@ -5,6 +5,27 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.5] - 2026-12-19
+
+### Changed
+
+- Rewriting or deleting `main` or another protected branch is refused at once, without asking
+  (built-in rule `git-push-protected-rewrite`). A plain push to `main` and a force push to another
+  branch still ask. To be asked instead, set the rule's action to `prompt` in your user config.
+
+### Fixed
+
+- macOS: the agent can use `/tmp`. Agents write logs and scripts to `/tmp` regardless of
+  `TMPDIR`, and a sealed `/tmp` stopped dev servers from starting. The agent may now create, read
+  and write new files and folders there. Everything already in `/tmp` when the session starts
+  stays unreadable and unchangeable, and symlinks, hard links and fifos can't be made. A file a
+  program of yours creates in `/tmp` during the session is readable by the agent.
+- Linux: each session gets a private `/tmp`, so agents that write to `/tmp` work, and nothing of
+  your own `/tmp` is visible to them. It uses an unprivileged user namespace where the system
+  allows one. Ubuntu 23.10 and later allow it only with an AppArmor profile: the `.deb` installs
+  one, and `muzzle doctor` prints the commands for other installs. Without it `/tmp` stays
+  sealed as before. Files the agent leaves in `/tmp` are deleted when the session ends.
+
 ## [0.1.4] - 2026-12-19
 
 ### Fixed

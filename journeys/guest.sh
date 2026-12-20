@@ -47,6 +47,12 @@ else
   rm -f "$R/ca-env"
   cp "$R/ca.pem" /usr/local/share/ca-certificates/muzzle-journey.crt
   update-ca-certificates --fresh >/dev/null 2>&1
+  # What `muzzle doctor` tells an Ubuntu 23.10+ user to do (the .deb does it for /usr/bin):
+  # let muzzle create the user namespace for a session's private /tmp (LNX-TMP-004).
+  if [ -d /etc/apparmor.d ] && command -v apparmor_parser >/dev/null; then
+    printf 'abi <abi/4.0>,\ninclude <tunables/global>\n\nprofile muzzle /usr/local/bin/muzzle flags=(unconfined) {\n  userns,\n}\n' > /etc/apparmor.d/muzzle
+    apparmor_parser -r /etc/apparmor.d/muzzle
+  fi
 fi
 cd /
 MUZZLE_REPO="$R/src" /usr/local/bin/journey-xtask journeys "$@"

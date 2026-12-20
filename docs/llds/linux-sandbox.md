@@ -4,7 +4,7 @@
 
 ## Context and Design Philosophy
 
-This LLD turns a `ResolvedPolicy` (POL) into kernel-enforced confinement for the agent and all its descendants on Linux. It needs **no root, no user namespaces and no daemon**. It uses only features an unprivileged process can apply to itself before `exec`:
+This LLD turns a `ResolvedPolicy` (POL) into kernel-enforced confinement for the agent and all its descendants on Linux. It needs **no root and no daemon**. It uses only features an unprivileged process can apply to itself before `exec`, plus one optional tier: a **user namespace** that gives the session a private `/tmp`, where the system allows unprivileged user namespaces (*Private `/tmp`*). Everything else works without it:
 
 - **Landlock**: filesystem access control.
 - **seccomp-bpf**: syscall filtering.
@@ -34,6 +34,7 @@ The supervisor probes at session start, without privileges:
 | Landlock ABI ≥ 3 (`TRUNCATE`) | ABI version | 6.2 | Optional |
 | `PIDFD_THREAD` | `pidfd_open(tid, PIDFD_THREAD)` | 6.9 | Optional |
 | Landlock ABI ≥ 6 (signal and abstract-socket scoping) | ABI version | 6.12 | Optional |
+| Unprivileged user + mount namespace (private `/tmp`) | a forked probe performs the private-`/tmp` steps on a throwaway directory (*Private `/tmp`*); result cached per boot | 3.8; blocked by Ubuntu 23.10+'s AppArmor default | Optional |
 
 If a required feature is missing, the session aborts. The error names the missing feature, the detected kernel version, the requirement (`Linux ≥ 5.13 with Landlock enabled; Yama ptrace_scope ≤ 1`) and the escape hatch.
 
@@ -85,11 +86,29 @@ The supervisor reports the exact lost list to the CLI banner and to `session.sta
 | `/sys/fs/cgroup`, `/sys/devices/system/cpu` | read | CPU-count detection (Go, Rust, Node) |
 | `{tmp}` | write | Per-session temp dir. `TMPDIR` points here. |
 
-`/tmp` and `/dev/shm` are **not** granted by default. Both are shared:
+The host's `/tmp` and `/dev/shm` are **not** granted. Both are shared:
 - `/tmp` with other users and host tools;
 - `/dev/shm` with every same-uid app's POSIX shared memory, including browsers.
 
-`/tmp` can be added as an ordinary path grant by trusted layers. `/dev/shm` is granted for writing only when the resolved policy sets `[ipc] posix_shm = true` (POL), which the project layer can't set. **Known consequence:** Python `multiprocessing` primitives that use POSIX semaphores need `/dev/shm`.
+A session gets its own `/tmp` instead where it can (*Private `/tmp`*); `/tmp` can also be added as an ordinary path grant by trusted layers, which turns the private `/tmp` off. `/dev/shm` is granted for writing only when the resolved policy sets `[ipc] posix_shm = true` (POL), which the project layer can't set. **Known consequence:** Python `multiprocessing` primitives that use POSIX semaphores need `/dev/shm`.
+
+### Private `/tmp`
+
+Agents hard-code `/tmp` (`uvicorn … > /tmp/server.log`, `/tmp/test.sh`) and ignore `TMPDIR`; with `/tmp` sealed, a dev server never started because its log couldn't be written. Landlock can't grant `/tmp` minus what's already there (a grant covers everything beneath it), and seccomp can't see paths, so trapping every `open` would be the only per-file mediation, at a cost to every build. Instead the session gets a `/tmp` of its own, through a user and mount namespace set up in the child before Landlock:
+
+1. The supervisor creates the **tmp root** `<{tmp}>.root` (mode 0700) holding one empty directory with `{tmp}`'s name. `{tmp}` is `/tmp/muzzle-<session>`.
+2. The child calls `unshare(CLONE_NEWUSER | CLONE_NEWNS)`, writes `deny` to `setgroups` and maps only its own uid and gid, makes every mount private (`MS_REC | MS_PRIVATE`), so nothing propagates back to the host, and opens `{tmp}` with `O_PATH` (inside the new namespace: the kernel binds only from mounts of the caller's own namespace).
+3. It bind-mounts the tmp root onto `/tmp`, then `{tmp}` (through its `O_PATH` fd) onto `/tmp/muzzle-<session>`, so `TMPDIR` keeps its path and the supervisor still sees the same directory.
+4. Landlock then grants `/tmp` (now the tmp root) for writing; the rest of the order is unchanged (LNX-SC-015).
+
+**What the agent sees:** an empty `/tmp` it can use freely, plus its `{tmp}`; nothing of the host's `/tmp`. That is stricter than macOS, where `/tmp` is shared and only new entries are the agent's. Files it leaves in `/tmp` are deleted with the tmp root when the session ends. Unix sockets it binds under `/tmp` are still refused: the supervisor resolves socket paths in its own namespace, where `/tmp` is the host's.
+
+**Side effects of the user namespace**, none of them a widening:
+- Files owned by other users (root's in `/usr`) show as `nobody` (65534); permission checks still use the real ids.
+- After `exec` the agent's uid is not 0 in the namespace, so it holds no capabilities there; seccomp also denies `mount`, `umount2`, `pivot_root`, the new mount API (`fsopen`, `fsconfig`, `fsmount`, `fspick`, `move_mount`, `open_tree`, `mount_setattr`) and `unshare`/`setns`.
+- Not set up when muzzle runs as root (uid 0 mapped to itself would keep capabilities in the namespace), or when a policy grant other than `{tmp}` is at, above or beneath `/tmp`: a project under `/tmp` would vanish from the agent's view, and a grant of `/tmp` itself already gives the host's `/tmp`.
+
+**Availability.** Unprivileged user namespaces work by default on Fedora, Debian, Arch and openSUSE. Ubuntu 23.10+ lets only programs with an AppArmor profile carrying `userns` create them. The `.deb` installs `/etc/apparmor.d/muzzle` for `/usr/bin/muzzle`; for other install paths, `muzzle doctor` prints the profile and the two `sudo` commands that install it. Whether it works is decided by a forked probe that runs steps 2–3 on a throwaway directory and exits. The result is cached in the state dir under a key of what it depends on: the boot id, Ubuntu's `apparmor_restrict_unprivileged_userns`, the profile file's modification time (or its absence) and muzzle's own path. Installing the profile changes the key, so it takes effect from the next session. `doctor` probes afresh and leaves the cache alone (it modifies nothing). Where unavailable, `/tmp` stays sealed as before and `doctor` says why; sessions say nothing (no babysitting).
 
 ### `/proc` exposure
 
@@ -244,6 +263,7 @@ It allows the signal only if every target process is a **session descendant**, i
 |---|---|---|---|
 | Wildcard bind and `listen` | Rewritten to loopback: no LAN exposure | Allowed. Seatbelt's `localhost` filter matches `0.0.0.0`, and inbound LAN connections were accepted in testing (2026-12-10). | Seatbelt can't express this. Documented gap. |
 | Reading other processes' environment | Blocked (Landlock ptrace scoping on `/proc/<pid>/environ`) | **Not blockable.** `KERN_PROCARGS2` works from inside Seatbelt. | Documented gap. Mitigations live in CRED and PROC. |
+| `/tmp` | Private per session where user namespaces are allowed; sealed otherwise | Shared; new entries only, from a session-start snapshot (MAC-FS-008) | Seatbelt can't remap paths; Landlock can't subtract. |
 
 ## Decisions & Alternatives
 
@@ -257,6 +277,7 @@ It allows the signal only if every target process is a **session descendant**, i
 | Signal isolation below 6.12 | Trap `kill` family and allow only descendants | Deny only supervisor pids | The agent could otherwise signal any same-uid host process. Trapping restores parity with macOS's same-sandbox rule. |
 | Landlock ABI 1 | Supported, `EXDEV` documented (user decision D5) | Raise floor to 5.19 | Keeps stock Ubuntu 22.04. |
 | `truncate` / `O_TRUNC` | Denied via seccomp as specified | Rely on Landlock | Landlock can't stop either below ABI 3. |
+| A usable `/tmp` | Private `/tmp` via an unprivileged user + mount namespace, where allowed (user decision 2026-12-19) | Trap every `open`-family call and perform `/tmp` operations in the supervisor against a snapshot; keep `/tmp` sealed | Trapping costs every file open of every build a supervisor round trip and is a large new attack surface. A private `/tmp` costs nothing per call and hides the host's `/tmp` entirely. |
 | Denies inside `{project}` | Not enforceable. POL-MERGE-006 stays. Git escapes are handled by GATE's project guard (D7). | Per-child grants; trap `openat` | A grant on an inode covers everything beneath it. Trapping `openat` is too costly. |
 
 ## Open Questions & Future Decisions

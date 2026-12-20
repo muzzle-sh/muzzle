@@ -31,7 +31,9 @@ runs, recipes, presets, MCP servers, and the policy file. Every key of `muzzle.t
 
    The model API, git and the push to `agent/fix-typos` go through without a prompt, with the
    real token added only on the request to GitHub. If the agent tries to read `~/.ssh`, push to
-   `main` or force-push, it gets a denial naming the rule and carries on. `gh pr create` on the
+   `main` or force-push, it gets a denial naming the rule and carries on. At a terminal a push
+   to `main` or a force push elsewhere asks you first; rewriting or deleting `main` itself is
+   refused without asking. `gh pr create` on the
    project's own repository goes through; a pull request, issue or comment on any other
    repository is denied.
 4. **Review afterwards:** `muzzle sessions` lists runs, `muzzle replay last --denied` shows what

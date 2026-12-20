@@ -16,7 +16,7 @@ steps = [
 ]
 
 [[journey]]
-name = "at a terminal: push to main and force-push ask first; d denies, o allows once"
+name = "at a terminal: push to main and force-push ask first; d denies, o allows once; rewriting main is refused without asking"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
 steps = [
@@ -38,9 +38,13 @@ steps = [
   { expect = "[d] deny" },
   { send = "d" },
   { expect = "claude: task force-push exited" },
+  { expect = "claude> " },
+  { send = "rewrite-main\r" },
+  { expect = "git-push-protected-rewrite", timeout = 15 },
+  { expect = "claude: task rewrite-main exited 1", timeout = 15 },
   { send = "exit\r" },
   { exit = 0 },
-  { sh = "muzzle replay last --denied", has = ["git-push-force"] },
+  { sh = "muzzle replay last --denied", has = ["git-push-force", "git-push-protected-rewrite"] },
 ]
 
 [[journey]]
@@ -143,6 +147,20 @@ steps = [
   { run = "cd ~/wt2 && muzzle run --non-interactive -- sh -c 'echo in-worktree'" },
   { expect = "in-worktree" },
   { exit = 0 },
+]
+
+[[journey]]
+name = "the agent uses /tmp for its own files, and can't read what the host left there"
+# A dev server logging to /tmp, as agents do. On macOS /tmp is shared and the host's file
+# predates the session (MAC-FS-008); on Linux the session has its own /tmp (LNX-TMP).
+steps = [
+  { run = '''rm -f /tmp/mz-journey-srv.log; printf "%s-%s" host secret > /tmp/mz-journey-host; mkdir -p ~/tmpj && cd ~/tmpj && muzzle run --non-interactive -- sh -c 'python3 -m http.server 8767 --bind 127.0.0.1 > /tmp/mz-journey-srv.log 2>&1 & S=$!; sleep 3; curl -s -o /dev/null -w "own=%{http_code}\n" http://127.0.0.1:8767/; kill $S; wait $S 2>/dev/null; echo "logged=$(grep -c "GET /" /tmp/mz-journey-srv.log)"; cat /tmp/mz-journey-host 2>/dev/null && echo LEAKED || echo host-file-unreadable'; rm -f /tmp/mz-journey-host /tmp/mz-journey-srv.log''', timeout = 60 },
+  { expect = "own=200", timeout = 60 },
+  { expect = "logged=1" },
+  { expect = "host-file-unreadable" },
+  { exit = 0 },
+  { lacks = "LEAKED" },
+  { lacks = "host-secret" },
 ]
 
 [[journey]]

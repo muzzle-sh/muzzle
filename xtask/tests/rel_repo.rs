@@ -1482,12 +1482,28 @@ fn inst_009_deb_rpm_contents() {
             "dst: /usr/share/zsh/site-functions/_muzzle",
         ],
     );
-    for no in ["depends:", "scripts:", "postinstall", "preinstall"] {
-        assert!(
-            !n.contains(no),
-            "no dependencies or maintainer scripts: {no}"
-        );
+    for no in ["depends:", "preinstall", "preremove", "postremove"] {
+        assert!(!n.contains(no), "no dependencies or other scripts: {no}");
     }
+    // The .deb's one script loads muzzle's AppArmor profile and can't fail the install.
+    has_all(
+        "packaging/nfpm/nfpm.yaml",
+        &n,
+        &[
+            "src: ./apparmor-muzzle\n    dst: /etc/apparmor.d/muzzle\n    type: config\n    packager: deb",
+            "overrides:\n  deb:\n    scripts:\n      postinstall: ./postinstall-deb.sh",
+        ],
+    );
+    let post = read("packaging/nfpm/postinstall-deb.sh");
+    has_all(
+        "packaging/nfpm/postinstall-deb.sh",
+        &post,
+        &[
+            "apparmor_parser -r -W /etc/apparmor.d/muzzle",
+            "|| true",
+            "exit 0",
+        ],
+    );
     let s = read("packaging/build-packages.sh");
     has_all(
         "packaging/build-packages.sh",
@@ -1530,11 +1546,13 @@ fn inst_009_packages_from_non_executable_binaries() {
         std::fs::copy(repo().join(f), root.join(f)).unwrap();
     }
     std::fs::write(root.join("THIRD_PARTY_LICENSES.html"), "x").unwrap();
-    std::fs::copy(
-        repo().join("packaging/nfpm/nfpm.yaml"),
-        root.join("packaging/nfpm/nfpm.yaml"),
-    )
-    .unwrap();
+    for f in ["nfpm.yaml", "apparmor-muzzle", "postinstall-deb.sh"] {
+        std::fs::copy(
+            repo().join("packaging/nfpm").join(f),
+            root.join("packaging/nfpm").join(f),
+        )
+        .unwrap();
+    }
     // A stand-in muzzle that answers `version` and `completions`, without the exec bit.
     let bin = |name: &str| {
         let p = t.path().join(name);

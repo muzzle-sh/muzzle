@@ -161,6 +161,7 @@ fn gate_words(id: &str) -> Option<&'static str> {
     Some(match id {
         "git-push-protected" => "push to main or other protected branches",
         "git-push-force" => "force-push",
+        "git-push-protected-rewrite" => "rewriting or deleting main or other protected branches",
         "git-push-delete" => "delete remote branches",
         "git-push-foreign-repo" | "github-rest-foreign-write" => {
             "push or write to repos that aren't this project's"
@@ -472,9 +473,17 @@ fn summary(
         named(&sealed, 6)
     ));
     let mut asks: Vec<&str> = vec![];
+    let mut refused: Vec<&str> = vec![];
     let mut other = 0;
     for g in gates
         .iter()
+        .filter(|g| {
+            if g.action != sandbox_core::gate::Action::Deny {
+                return true;
+            }
+            refused.extend(gate_words(&g.id));
+            false
+        })
         .map(|g| g.id.as_str())
         .chain(policy.gates.iter().map(|r| r.value.id.as_str()))
     {
@@ -488,6 +497,9 @@ fn summary(
     let mut a = asks.join(", ");
     if other > 0 {
         a.push_str(&format!(", and {other} more"));
+    }
+    if !refused.is_empty() {
+        a.push_str(&format!("; refuses {}", refused.join(", ")));
     }
     o.push_str(&format!("  Asks you first: {a}\n"));
     o.push_str(&format!(
@@ -912,6 +924,38 @@ fn platform_report(o: &mut String) -> bool {
     }
 }
 
+/// Whether sessions get a private `/tmp`, probed afresh without touching the cache
+/// (CLI-DOC-001, CLI-DOC-007).
+// @spec CLI-DOC-007
+#[cfg(target_os = "linux")]
+fn private_tmp_report(o: &mut String) {
+    use sandbox_linux::privtmp;
+    match privtmp::probe() {
+        Ok(()) => o.push_str("  private /tmp: available\n"),
+        Err(e) => {
+            o.push_str(&format!(
+                "  private /tmp: unavailable ({e}); sessions can't use /tmp\n"
+            ));
+            if e == privtmp::APPARMOR {
+                o.push_str(&private_tmp_fix(
+                    &std::env::current_exe().unwrap_or_default(),
+                ));
+            }
+        }
+    }
+}
+
+/// The commands that install muzzle's AppArmor profile for `exe`, flush left so they paste
+/// as a working heredoc (CLI-DOC-007, LNX-TMP-004).
+#[cfg(target_os = "linux")]
+pub fn private_tmp_fix(exe: &std::path::Path) -> String {
+    let exe = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+    format!(
+        "  To give sessions a private /tmp, allow muzzle to create user namespaces (run again if\n  muzzle's path changes, e.g. after an upgrade):\n\nsudo tee /etc/apparmor.d/muzzle >/dev/null <<'EOF'\n{}EOF\nsudo apparmor_parser -r /etc/apparmor.d/muzzle\n\n",
+        sandbox_linux::privtmp::apparmor_profile(&exe)
+    )
+}
+
 #[cfg(target_os = "macos")]
 fn sysctl_string(name: &str) -> Option<String> {
     let c = std::ffi::CString::new(name).ok()?;
@@ -992,6 +1036,8 @@ pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
     let mut o = String::new();
     let mut can_start = platform_report(&mut o);
     let l = &ctx.locations;
+    #[cfg(target_os = "linux")]
+    private_tmp_report(&mut o);
     o.push_str("\nDirectories:\n");
     let items: Vec<_> = sandbox_core::policy::locations::integrity_items(l, None)
         .into_iter()

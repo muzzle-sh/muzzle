@@ -39,6 +39,8 @@ pub enum PushKind {
     /// The request writes to a repository that isn't one of the project's: a git push
     /// (GATE-PUSH-011) or a GitHub REST write (GATE-GQL-007).
     ForeignRepo,
+    /// One command rewrites or deletes a protected ref (GATE-PUSH-013).
+    ProtectedRewrite,
 }
 
 /// One alternative of a rule's match. A rule matches when any alternative does.
@@ -155,11 +157,12 @@ fn parse_entry(e: &Rule<GateEntry>) -> Result<GateRule, GateError> {
         Some("protected_ref") => Some(PushKind::ProtectedRef),
         Some("non_fast_forward") => Some(PushKind::NonFastForward),
         Some("foreign_repo") => Some(PushKind::ForeignRepo),
+        Some("protected_rewrite") => Some(PushKind::ProtectedRewrite),
         Some(o) => {
             return Err(gate_err(
                 id,
                 format!(
-                    "`git_push` must be \"delete\", \"protected_ref\", \"non_fast_forward\" or \"foreign_repo\", not {o:?}"
+                    "`git_push` must be \"delete\", \"protected_ref\", \"non_fast_forward\", \"protected_rewrite\" or \"foreign_repo\", not {o:?}"
                 ),
             ));
         }
@@ -369,6 +372,15 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
             "Force-pushing (history rewrite)",
             vec![push(PushKind::NonFastForward)],
         ),
+        GateRule {
+            action: Action::Deny,
+            ..builtin(
+                "git-push-protected-rewrite",
+                Destructive,
+                "Rewriting or deleting a protected branch",
+                vec![push(PushKind::ProtectedRewrite)],
+            )
+        },
         builtin(
             "git-push-foreign-repo",
             Write,

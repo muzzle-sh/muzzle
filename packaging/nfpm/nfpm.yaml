@@ -41,3 +41,13 @@ contents:
     packager: rpm
   - src: ./completions/muzzle.fish
     dst: /usr/share/fish/vendor_completions.d/muzzle.fish
+  # Lets muzzle create the user namespace for a session's private /tmp where AppArmor restricts
+  # them (Ubuntu 23.10+, LNX-TMP-004). Debian-family only; rpm distros don't restrict them.
+  - src: ./apparmor-muzzle
+    dst: /etc/apparmor.d/muzzle
+    type: config
+    packager: deb
+overrides:
+  deb:
+    scripts:
+      postinstall: ./postinstall-deb.sh

@@ -811,6 +811,48 @@ mod mac {
         assert!(denied(&r[7]), "external IP: {r:?}");
     }
 
+    // A real snapshot: what was in /tmp stays sealed; what the agent makes is its own.
+    // @spec MAC-FS-008
+    pub fn fs_008_tmp_new_entries_only() {
+        let s = session();
+        let host_dir = tempfile::tempdir_in("/private/tmp").unwrap();
+        let host = canon(host_dir.path());
+        std::fs::write(host.join("f"), "host").unwrap();
+        let mut spec = s.spec();
+        spec.tmp_existing = Some(sandbox_macos::tmp::existing().unwrap());
+        let tag = format!("mz-fs008-{}", std::process::id());
+        let mine = PathBuf::from("/private/tmp").join(&tag);
+        let mydir = PathBuf::from("/private/tmp").join(format!("{tag}-d"));
+        let (_st, r) = s.run(
+            &spec,
+            &format!(
+                "create {m}; write {m}; read {m}; mkdir {d}; create {d}/f; read {h}/f; write {h}/f; create {h}/planted; rename {h}/f {m}-stolen; ls /private/tmp; symlink /etc/hosts {m}-lnk; link {h}/f {m}-hl",
+                m = mine.display(),
+                d = mydir.display(),
+                h = host.display()
+            ),
+        );
+        let _ = std::fs::remove_file(&mine);
+        let _ = std::fs::remove_dir_all(&mydir);
+        assert_eq!(
+            &r[0..5],
+            &["ok", "ok", "ok", "ok", "ok"],
+            "own entries: {r:?}"
+        );
+        for (i, what) in [
+            (5, "read a host file"),
+            (6, "write a host file"),
+            (7, "plant in a host dir"),
+            (8, "rename a host file"),
+            (9, "list /tmp"),
+            (10, "symlink"),
+            (11, "hard link"),
+        ] {
+            assert!(r[i].starts_with("errno"), "{what}: {r:?}");
+        }
+        assert_eq!(std::fs::read_to_string(host.join("f")).unwrap(), "host");
+    }
+
     // @spec MAC-NET-002, MAC-NET-003
     pub fn net_002_003_unix_sockets_and_bind() {
         let s = session();
@@ -1266,6 +1308,7 @@ mod mac {
             t!(fs_005_esc_003_explicit_denies_win_and_no_hard_links),
             t!(net_001_005_outbound_tcp_rules),
             t!(net_001_007_loopback_snapshot),
+            t!(fs_008_tmp_new_entries_only),
             t!(net_002_003_unix_sockets_and_bind),
             t!(net_004_no_direct_dns),
             t!(esc_001_mach_escape_channels_unreachable),

@@ -112,6 +112,14 @@ fn rule_001_schema() {
         gq.iter().find(|r| r.id == "p").unwrap().matches[0].git_push,
         Some(PushKind::NonFastForward)
     );
+    let rw = rules(&resolved(
+        "[[gate]]\nid = \"w\"\nmatch = { host = \"git.x.example\", git_push = \"protected_rewrite\" }\nclass = \"destructive\"\naction = \"prompt\"\nreason = \"r\"\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        rw.iter().find(|r| r.id == "w").unwrap().matches[0].git_push,
+        Some(PushKind::ProtectedRewrite)
+    );
 
     for bad in [
         "[[gate]]\nid = \"b\"\nmatch = { host = \"a.example\" }\nclass = \"nuclear\"\naction = \"prompt\"\nreason = \"r\"\n",
@@ -480,6 +488,34 @@ fn bi_001_builtin_rules() {
         )),
         ["git-push-delete", "git-push-force", "git-push-foreign-repo"]
     );
+    // Rewriting or deleting a protected branch is refused without asking.
+    let rw = get("git-push-protected-rewrite");
+    assert_eq!(
+        (rw.class, rw.action, rw.layer),
+        (Class::Destructive, Action::Deny, LayerKind::Builtin)
+    );
+    let rewrite = Facts {
+        push: vec![
+            PushKind::ProtectedRef,
+            PushKind::NonFastForward,
+            PushKind::ProtectedRewrite,
+        ],
+        ..Facts::default()
+    };
+    let m = matching(
+        &b,
+        &req("POST", "github.com", "/acme/app.git/git-receive-pack"),
+        &rewrite,
+    );
+    assert_eq!(
+        ids(&m),
+        [
+            "git-push-force",
+            "git-push-protected",
+            "git-push-protected-rewrite"
+        ]
+    );
+    assert_eq!(combined(&m), Action::Deny);
 }
 
 // @spec GATE-BI-002, GATE-BI-003
@@ -972,8 +1008,39 @@ fn push_005_006_command_classes() {
         [
             PushKind::Delete,
             PushKind::ProtectedRef,
-            PushKind::NonFastForward
-        ]
+            PushKind::NonFastForward,
+            PushKind::ProtectedRewrite
+        ],
+        "deleting main"
+    );
+}
+
+// @spec GATE-PUSH-013
+#[test]
+fn push_013_protected_rewrite_is_per_command() {
+    let r = Repo::new();
+    let a = r.commit("a");
+    let b = r.commit("b");
+    r.git(&["checkout", "-q", "-b", "side", &a]);
+    let c = r.commit("c");
+    let prot = vec!["refs/heads/main".to_string()];
+    let cmd = |old: &str, new: &str, r: &str| Command {
+        old: old.into(),
+        new: new.into(),
+        refname: r.into(),
+    };
+    let has = |cmds: &[Command]| {
+        classify_push(cmds, &r.gitdir(), &prot, lim()).contains(&PushKind::ProtectedRewrite)
+    };
+    assert!(has(&[cmd(&b, &c, "refs/heads/main")]), "force push to main");
+    assert!(has(&[cmd(&b, Z40, "refs/heads/main")]), "deleting main");
+    assert!(
+        !has(&[cmd(&a, &b, "refs/heads/main")]),
+        "fast-forward of main"
+    );
+    assert!(
+        !has(&[cmd(&a, &b, "refs/heads/main"), cmd(&b, &c, "refs/heads/x")]),
+        "main fast-forwarded and another branch forced, in one push"
     );
 }
 

@@ -262,7 +262,42 @@ fn sc_005_denied_outright() {
             }
         }
     });
-    assert_eq!(DENIED.len(), 29, "the spec's list");
+    assert_eq!(
+        DENIED.len(),
+        36,
+        "the spec's lists (LNX-SC-005, LNX-SC-017)"
+    );
+}
+
+// @spec LNX-SC-017
+#[test]
+fn sc_017_new_mount_api_denied() {
+    for nr in [
+        sys::FSOPEN,
+        sys::FSCONFIG,
+        sys::FSMOUNT,
+        sys::FSPICK,
+        sys::MOVE_MOUNT,
+        sys::OPEN_TREE,
+        sys::MOUNT_SETATTR,
+    ] {
+        assert!(
+            DENIED
+                .iter()
+                .any(|d| d.on(Arch::X86_64) == nr.on(Arch::X86_64)),
+            "{nr:?}"
+        );
+    }
+    assert_eq!(
+        [
+            sys::OPEN_TREE,
+            sys::MOVE_MOUNT,
+            sys::FSOPEN,
+            sys::MOUNT_SETATTR
+        ]
+        .map(|n| n.on(Arch::X86_64)),
+        [Some(428), Some(429), Some(430), Some(442)]
+    );
 }
 
 // @spec LNX-SC-002, LNX-SC-006

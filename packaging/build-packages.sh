@@ -53,6 +53,9 @@ main() {
         chmod 755 "$stage/muzzle"
         cp "$root/LICENSE" "$root/NOTICE" "$root/THIRD_PARTY_LICENSES.html" "$stage/"
         cp -R "$comp" "$stage/completions"
+        cp "$root/packaging/nfpm/apparmor-muzzle" "$root/packaging/nfpm/postinstall-deb.sh" "$stage/"
+        chmod 644 "$stage/apparmor-muzzle"
+        chmod 755 "$stage/postinstall-deb.sh"
         # Whatever the umask, installed files are root-owned 0644 (the binary 0755).
         chmod 644 "$stage/LICENSE" "$stage/NOTICE" "$stage/THIRD_PARTY_LICENSES.html" "$stage"/completions/*
         for packager in deb rpm; do
