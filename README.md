@@ -177,9 +177,13 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
 
 ### Security limitations
 
+- **macOS: a service you start during a session is reachable on loopback.** The sandbox profile
+  is fixed at start, so it closes the loopback ports in use then and the sensitive service ports
+  (databases, caches, Docker); a service that starts later on another port is open to the agent.
+  Linux checks every connect.
 - **macOS: sandboxed processes can listen on all interfaces.** Seatbelt can't limit the bind
   address, so a process may accept connections from the LAN on a port it binds. Outbound traffic
-  stays confined to the proxy and the allowed loopback ports.
+  stays confined to the proxy and loopback.
 - **macOS: sandboxed processes can read the environment of other processes owned by the same
   user** (`KERN_PROCARGS2`). muzzle zeroes secrets in its own environment and never puts real
   credentials in the agent's; other programs you run may keep secrets in theirs.

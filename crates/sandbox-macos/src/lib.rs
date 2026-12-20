@@ -9,6 +9,8 @@ pub mod cache;
 #[cfg(target_os = "macos")]
 pub mod keychain;
 #[cfg(target_os = "macos")]
+pub mod loopback;
+#[cfg(target_os = "macos")]
 pub mod platform;
 pub mod profile;
 #[cfg(target_os = "macos")]

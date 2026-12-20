@@ -635,7 +635,8 @@ fn fs_006_noisy_probes_not_logged() {
         && x.contains("/private/var/folders")));
 }
 
-// @spec MAC-NET-001, MAC-NET-005
+// Without a snapshot (it failed): only the proxy and the listed ports.
+// @spec MAC-NET-001, MAC-NET-005, MAC-NET-007
 #[test]
 fn net_001_005_tcp_outbound_only_to_proxy_and_loopback_ports() {
     let (_d, _s, p) = generated();
@@ -662,6 +663,39 @@ fn net_001_005_tcp_outbound_only_to_proxy_and_loopback_ports() {
         "never `remote ip` (it also matches UDP)"
     );
     assert!(!joined.contains("(remote udp"));
+}
+
+// With a snapshot: loopback open, then the closed ports denied, then the proxy and listed ports
+// allowed again, in that order (a later rule wins).
+// @spec MAC-NET-001, MAC-NET-007
+#[test]
+fn net_001_007_open_loopback_minus_closed_ports() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = spec_with(&d.path().canonicalize().unwrap());
+    s.loopback_closed = Some(vec![5432, 8000, 51234]);
+    let p = generate(&s, &slot(), &host());
+    let f = forms(&p.text);
+    let pos = |pred: &dyn Fn(&String) -> bool| f.iter().position(pred).unwrap();
+    let open = pos(&|x| x.starts_with("(allow network-outbound") && x.contains("\"localhost:*\""));
+    let closed = pos(&|x| x.starts_with("(deny network-outbound"));
+    let again = pos(&|x| x.starts_with("(allow network-outbound") && x.contains("localhost:51234"));
+    assert!(open < closed && closed < again, "{f:?}");
+    // Without a modifier Seatbelt drops the deny as redundant with the default.
+    assert!(
+        f[closed].starts_with("(deny network-outbound (with no-log)"),
+        "{}",
+        f[closed]
+    );
+    for port in [5432, 8000, 51234] {
+        assert!(
+            f[closed].contains(&format!("(remote tcp \"localhost:{port}\")")),
+            "{port}"
+        );
+    }
+    // The listed ports (5432 is one) and the proxy come back after the deny.
+    assert!(f[again].contains("localhost:5432") && f[again].contains("localhost:6379"));
+    assert!(!p.text.contains("remote ip"));
+    assert!(!p.text.contains("(remote udp"));
 }
 
 // @spec MAC-NET-002

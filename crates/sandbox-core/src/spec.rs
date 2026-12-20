@@ -21,6 +21,9 @@ pub struct SandboxSpec {
     /// Policy grants already skipped by POL because they did not exist (POL-PATH-007).
     pub skipped: Vec<PathBuf>,
     pub loopback_ports: Vec<u16>,
+    /// macOS: the loopback ports closed to direct connects (MAC-NET-007); `None` when the
+    /// snapshot couldn't be taken, so loopback stays closed except the proxy and `loopback_ports`.
+    pub loopback_closed: Option<Vec<u16>>,
     pub unix_sockets: Vec<PathBuf>,
     pub posix_shm: bool,
     /// `[terminal] new_ptys`: the agent may create ptys and open their slaves (LNX-FS-010, MAC-BASE-014).
@@ -69,6 +72,7 @@ impl SandboxSpec {
                 .map(|r| r.path.clone())
                 .collect(),
             loopback_ports: p.network.loopback_ports.iter().map(|r| r.value).collect(),
+            loopback_closed: None,
             unix_sockets: p
                 .network
                 .unix_sockets

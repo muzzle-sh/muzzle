@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.4] - 2026-12-19
+
+### Fixed
+
+- macOS: a dev server's proxy reaches the agent's own backend. Vite's dev proxy, Go's `net/http`
+  and other clients that ignore `HTTP_PROXY` connect to loopback directly, and the sandbox refused
+  every such connect (`connect EPERM 127.0.0.1:8000`). Direct loopback connects are now allowed,
+  except to the ports in use on the machine when the session starts and the sensitive service
+  ports (databases, caches, Docker and others). A service you start during the session on another
+  port is reachable by the agent; Linux still checks every connect.
+
 ## [0.1.3] - 2026-12-19
 
 ### Fixed

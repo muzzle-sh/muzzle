@@ -114,12 +114,12 @@ Loopback, link-local, cloud-metadata and private (RFC 1918) addresses are refuse
 config allows one exactly.
 
 A server the agent starts in the session (`uvicorn`, `vite`, `npm run dev`) is reachable at
-`localhost` with no entry: muzzle checks at connect time that the port's listener belongs to the
-session, so a service on your machine on the same port is never reached that way. On macOS this
-works for clients that honor `HTTP_PROXY`, such as curl, Python's `urllib` and recent Node's
-`fetch`; a client that never proxies loopback, such as Go's `net/http`, needs the port in
-`loopback_ports`. Anything else on
-loopback is refused with a message naming `loopback_ports`.
+`localhost` with no entry, including from another of its servers, such as a Vite dev proxy in
+front of an API. Services already running on your machine are not: on Linux muzzle checks every
+connect for a listener inside the session; on macOS every port that was in use when the session
+started is closed, and so are database, cache, Docker and other sensitive service ports. On macOS
+a service you start during the session on another port is reachable, so start such services
+before the agent. Anything refused on loopback comes with a message naming `loopback_ports`.
 
 ```toml
 # file: muzzle.toml

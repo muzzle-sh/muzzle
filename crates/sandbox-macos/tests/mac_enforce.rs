@@ -788,6 +788,29 @@ mod mac {
         );
     }
 
+    // With the closed ports from a real snapshot: a port in use at start stays closed, unless
+    // listed; a port opened afterwards (the agent's own servers) is reachable directly.
+    // @spec MAC-NET-001, MAC-NET-007
+    pub fn net_001_007_loopback_snapshot() {
+        let s = session();
+        let (_l1, before) = listener();
+        let (_l2, listed) = listener();
+        let mut spec = s.spec();
+        spec.loopback_closed = Some(sandbox_macos::loopback::closed_ports().unwrap());
+        spec.loopback_ports.push(listed);
+        let (_l3, after) = listener();
+        let (_st, r) = s.run(
+            &spec,
+            &format!(
+                "socket 2 1 0; connect 127.0.0.1:{before}; socket 2 1 0; connect 127.0.0.1:{listed}; socket 2 1 0; connect 127.0.0.1:{after}; socket 2 1 0; connect 1.1.1.1:443"
+            ),
+        );
+        assert!(denied(&r[1]), "in use at start: {r:?}");
+        assert_eq!(r[3], "ok", "listed: {r:?}");
+        assert_eq!(r[5], "ok", "opened after the snapshot: {r:?}");
+        assert!(denied(&r[7]), "external IP: {r:?}");
+    }
+
     // @spec MAC-NET-002, MAC-NET-003
     pub fn net_002_003_unix_sockets_and_bind() {
         let s = session();
@@ -1242,6 +1265,7 @@ mod mac {
             t!(fs_004_slot_tmp_writable_and_tmpdir_set),
             t!(fs_005_esc_003_explicit_denies_win_and_no_hard_links),
             t!(net_001_005_outbound_tcp_rules),
+            t!(net_001_007_loopback_snapshot),
             t!(net_002_003_unix_sockets_and_bind),
             t!(net_004_no_direct_dns),
             t!(esc_001_mach_escape_channels_unreachable),

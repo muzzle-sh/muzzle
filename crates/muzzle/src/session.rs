@@ -1472,6 +1472,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         pty_pair.as_ref().map(|p| p.slave_path.clone()),
     );
     spec.unsafe_no_kernel_sandbox = args.unsafe_no_kernel_sandbox;
+    // Before anything of the session listens (MAC-NET-007).
+    #[cfg(target_os = "macos")]
+    {
+        spec.loopback_closed = sandbox_macos::loopback::closed_ports().ok();
+    }
     let claude = policy
         .presets
         .iter()

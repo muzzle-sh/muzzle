@@ -444,6 +444,20 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     }
 
     line("; Network".into());
+    // @spec MAC-NET-007
+    if let Some(closed) = &spec.loopback_closed {
+        line("(allow network-outbound (remote tcp \"localhost:*\"))".into());
+        if !closed.is_empty() {
+            // A plain deny here is dropped as redundant with `(deny default)` and the wildcard
+            // allow wins (verified); `(with no-log)` keeps it.
+            let mut deny = String::from("(deny network-outbound (with no-log)");
+            for p in closed {
+                let _ = write!(deny, " (remote tcp \"localhost:{p}\")");
+            }
+            deny.push(')');
+            line(deny);
+        }
+    }
     let mut out = format!(
         "(allow network-outbound (remote tcp \"localhost:{}\")",
         slot.proxy_port

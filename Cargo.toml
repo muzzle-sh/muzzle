@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/sandbox-core", "crates/sandbox-linux", "crates/sandbox-macos", "crates/muzzle-testkit", "crates/egress", "crates/muzzle", "xtask"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/muzzle-sh/muzzle"

@@ -59,7 +59,8 @@ Terms used throughout:
 
 ## Profile: Network
 
-- [x] **MAC-NET-001**: The profile shall allow `network-outbound` to `(remote tcp "localhost:<proxy port>")`, to `(remote tcp "localhost:<p>")` for each `network.loopback_ports` entry, and to no other IP destination.
+- [x] **MAC-NET-001**: The profile shall allow `network-outbound` to `(remote tcp "localhost:*")`, then deny it `(with no-log)` to `(remote tcp "localhost:<p>")` for each closed loopback port (MAC-NET-007), then allow it to `(remote tcp "localhost:<proxy port>")` and to `(remote tcp "localhost:<p>")` for each `network.loopback_ports` entry, and shall allow it to no other IP destination.
+- [x] **MAC-NET-007**: Before the agent starts, the system shall take the closed loopback ports as every port in POL's sensitive-service list plus the local port of every TCP socket on the machine with no foreign port, read from `net.inet.tcp.pcblist_n`; when that read fails, the profile shall instead allow `network-outbound` only to the proxy port and the `network.loopback_ports` entries.
 - [x] **MAC-NET-002**: The profile shall allow outbound connections to unix sockets only at paths listed in `network.unix_sockets` or under `write` grants.
 - [x] **MAC-NET-003**: The profile shall allow `network-bind` and `network-inbound` only for `(local tcp "localhost:*")` and for unix sockets under `write` grants.
 - [x] **MAC-NET-004**: The profile shall not allow `mach-lookup` of `com.apple.dnssd.service` or `com.apple.SystemConfiguration.DNSConfiguration`, and shall deny access to `/private/var/run/mDNSResponder`.
