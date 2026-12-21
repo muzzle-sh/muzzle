@@ -5,6 +5,34 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.6] - 2026-12-20
+
+### Added
+
+- `java` preset: JDKs installed by SDKMAN, jenv, asdf, mise, IntelliJ (`~/.jdks`) or in
+  `~/Library/Java/JavaVirtualMachines` start in a session, and so does the one your `JAVA_HOME`
+  names. Maven and Gradle reuse your caches and reach Maven Central and the Gradle hosts.
+  `~/.m2/settings.xml` and `~/.gradle/gradle.properties` stay sealed, since they often hold
+  repository passwords. `muzzle init` adds the preset for `pom.xml` and Gradle builds.
+
+### Changed
+
+- What the agent reads when muzzle refuses something says what was blocked and why in plain
+  words, e.g. `blocked: push to main, nobody at the terminal to approve`, instead of an internal
+  code. The codes stay in the audit log and `muzzle replay`.
+- If the stored GitHub token can't be read, public GitHub reads (clone, fetch, API reads,
+  GraphQL queries) still work, without a token. Writes are still refused.
+
+### Fixed
+
+- macOS: with `SSL_CERT_FILE` or `SSL_CERT_DIR` set (common behind a corporate proxy), sessions
+  lost the public root certificates, so pip and other tools failed TLS to every public host.
+- macOS: a Keychain item stored by another program, such as airlock before the rename, made
+  macOS ask for your password in the middle of a session, and an answer after 30 s left the
+  session without that credential. Session start and `muzzle doctor` now name the item and the
+  fix (`muzzle secret set <name>`), and an interactive session asks for the password before the
+  agent starts.
+
 ## [0.1.5] - 2026-12-19
 
 ### Changed

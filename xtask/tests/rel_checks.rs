@@ -167,3 +167,28 @@ fn compat_005_redact() {
     assert_eq!(compat::redact("x", &[]), "x");
     assert_eq!(compat::SECRET_VARS, ["GITHUB_TOKEN", "GH_TOKEN"]);
 }
+
+// @spec REL-COMPAT-010
+#[test]
+fn compat_010_seed_ca() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let from = d.path().join("trusted");
+    write(&from, "ca.key", "KEY");
+    write(&from, "ca.crt", "CRT");
+    write(&from, "ca.der", "DER");
+    let state = d.path().join("scenario/state");
+    compat::seed_ca(&from, &state).unwrap();
+    let ca = state.join("muzzle/ca");
+    for (f, body) in [("ca.key", "KEY"), ("ca.crt", "CRT"), ("ca.der", "DER")] {
+        assert_eq!(std::fs::read_to_string(ca.join(f)).unwrap(), body, "{f}");
+    }
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&ca.join("ca.key")), 0o600);
+    assert_eq!(mode(&ca), 0o700);
+    // Without a key there is nothing to share: an error, not a scenario with a fresh CA.
+    let empty = d.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert!(compat::seed_ca(&empty, &d.path().join("other/state")).is_err());
+    assert_eq!(compat::SHARED_CA_VAR, "MUZZLE_COMPAT_CA");
+}

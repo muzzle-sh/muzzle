@@ -1,6 +1,30 @@
 //! Action gating (GATE): rules and classification, network-access and request decisions, the
 //! break-glass prompt, and the project guard.
 
+/// Why muzzle refused, in the words the agent reads (GATE-MSG-001). Reason codes stay in the
+/// audit log and `muzzle replay`; text the agent sees carries this instead.
+// @spec GATE-MSG-001
+pub fn plain_reason(code: &str) -> String {
+    if let Some(id) = code.strip_prefix("gate_denied:") {
+        return format!("rule {id} refuses it");
+    }
+    match code {
+        "denied_noninteractive" => "nobody at the terminal to approve",
+        "user_cancelled" => "the developer said no",
+        "timeout" => "nobody answered the approval prompt in time",
+        "auto_denied_repeat" => "the developer said no to this twice in this session",
+        "auto_denied_flood" => "too many approval requests, so muzzle refuses them for 5 minutes",
+        "prompt_queue_full" => "too many approval requests are waiting",
+        "shutdown" | "cancelled" => "the session is ending",
+        "audit_degraded" => "muzzle can't write its audit log",
+        "not_allowlisted" => "the host isn't allowed in this session",
+        "credential_unavailable" => "muzzle can't read the credential it needs",
+        "foreign_credential" => "it carries a credential muzzle didn't issue",
+        _ => "muzzle's policy refuses it",
+    }
+    .to_string()
+}
+
 pub mod engine;
 pub mod graphql;
 pub mod guard;

@@ -258,6 +258,28 @@ Every resolution is recorded in `gate.decision`, including `cancelled`, `timeout
 
 Every request that would prompt is denied immediately with reason `denied_noninteractive`. The `403` body names the host or rule, and how to allow it in policy.
 
+### What the agent reads
+
+Reason codes are for the audit log, `muzzle replay` and scripts. Text the agent reads (a `403` body, a git `ng` line, a tool's stderr) says what was blocked and why in plain words, and never carries a bare code. A git push refusal reads `ng <ref> muzzle: blocked: <what>, <why>`, for example `ng refs/heads/main muzzle: blocked: push to main, nobody at the terminal to approve`.
+
+| Code | Plain reason |
+|---|---|
+| `denied_noninteractive` | nobody at the terminal to approve |
+| `user_cancelled` | the developer said no |
+| `timeout` | nobody answered the approval prompt in time |
+| `auto_denied_repeat` | the developer said no to this twice in this session |
+| `auto_denied_flood` | too many approval requests, so muzzle refuses them for 5 minutes |
+| `prompt_queue_full` | too many approval requests are waiting |
+| `shutdown`, `cancelled` | the session is ending |
+| `audit_degraded` | muzzle can't write its audit log |
+| `not_allowlisted` | the host isn't allowed in this session |
+| `credential_unavailable` | muzzle can't read the credential it needs |
+| `foreign_credential` | it carries a credential muzzle didn't issue |
+| `gate_denied:<id>` | rule `<id>` refuses it |
+| anything else | muzzle's policy refuses it |
+
+In a git `ng` line, `<what>` comes from the ref update itself: `push to main`, `push to tag v1`, `delete branch keep`.
+
 ## Project Guard (D7)
 
 ### Why

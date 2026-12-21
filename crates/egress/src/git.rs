@@ -169,15 +169,27 @@ pub fn push_rejection(
         if old.len() < 40 || new.len() < 40 || !r.starts_with("refs/") {
             return None;
         }
-        refs.push(r.to_string());
+        refs.push((r.to_string(), new.bytes().all(|c| c == b'0')));
         b = &b[n..];
     }
     if refs.is_empty() {
         return None;
     }
     let mut report = pkt(b"unpack ok\n");
-    for r in &refs {
-        report.extend(pkt(format!("ng {r} muzzle: denied ({reason})\n").as_bytes()));
+    // @spec GATE-MSG-002
+    let why = sandbox_core::gate::plain_reason(reason);
+    for (r, deleted) in &refs {
+        let what = match (r.strip_prefix("refs/heads/"), r.strip_prefix("refs/tags/")) {
+            (Some(b), _) if *deleted => format!("delete branch {b}"),
+            (_, Some(t)) if *deleted => format!("delete tag {t}"),
+            (Some(b), _) => format!("push to {b}"),
+            (_, Some(t)) => format!("push to tag {t}"),
+            _ if *deleted => format!("delete {r}"),
+            _ => format!("push to {r}"),
+        };
+        report.extend(pkt(
+            format!("ng {r} muzzle: blocked: {what}, {why}\n").as_bytes()
+        ));
     }
     report.extend_from_slice(b"0000");
     let sideband = caps

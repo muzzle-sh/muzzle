@@ -66,9 +66,13 @@ impl crate::secret::SecretStore for System {
     }
     // @spec CLI-DOC-004
     fn probe(&self, name: &str) -> crate::secret::SecretState {
+        self.probe_item(SERVICE, name)
+    }
+    // @spec CLI-DOC-004, CRED-SRC-011
+    fn probe_item(&self, service: &str, account: &str) -> crate::secret::SecretState {
         use crate::secret::SecretState;
         #[cfg(target_os = "macos")]
-        return match sandbox_macos::keychain::probe(SERVICE, name) {
+        return match sandbox_macos::keychain::probe(service, account) {
             sandbox_macos::keychain::Probe::Readable => SecretState::Readable,
             sandbox_macos::keychain::Probe::Missing => SecretState::Missing,
             sandbox_macos::keychain::Probe::Unreadable => SecretState::Unreadable,
@@ -76,7 +80,7 @@ impl crate::secret::SecretStore for System {
         #[cfg(target_os = "linux")]
         return match self.client() {
             Err(_) => SecretState::Unreadable,
-            Ok(mut c) => match c.read(SERVICE, name) {
+            Ok(mut c) => match c.read(service, account) {
                 Ok(_) => SecretState::Readable,
                 Err(sandbox_linux::secret_service::Error::NotFound) => SecretState::Missing,
                 Err(_) => SecretState::Unreadable,

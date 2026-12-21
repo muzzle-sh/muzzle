@@ -41,6 +41,19 @@ impl SecretStore for Store {
         self.items.borrow_mut().retain(|(n, _)| n != name);
         Ok(())
     }
+    fn probe_item(&self, service: &str, account: &str) -> SecretState {
+        if service == "muzzle" {
+            self.probe(account)
+        } else if self
+            .locked
+            .iter()
+            .any(|n| *n == format!("{service}/{account}"))
+        {
+            SecretState::Unreadable
+        } else {
+            SecretState::Missing
+        }
+    }
     fn probe(&self, name: &str) -> SecretState {
         if self.locked.iter().any(|n| n == name) {
             SecretState::Unreadable
@@ -869,6 +882,52 @@ fn doc_004_stored_secrets_readable() {
     assert!(
         o.contains("  npm (os-store:muzzle/npm)\n"),
         "readable: no note\n{o}"
+    );
+
+    // An item another program stored (airlock, before the rename).
+    std::fs::write(
+        cfg.join("config.toml"),
+        "version = 1\n\n[[credentials]]\nname = \"github\"\nplaceholder_env = [\"GITHUB_TOKEN\"]\ndestinations = [\"api.github.com\"]\nsource = \"os-store:airlock/github\"\n",
+    )
+    .unwrap();
+    let store = Store {
+        locked: vec!["airlock/github".into()],
+        ..Default::default()
+    };
+    let o = cmds::doctor(&b.ctx, &store).output;
+    assert!(
+        o.contains("github (os-store:airlock/github): stored by another program, so macOS asks for your password each session: run muzzle secret set github"),
+        "{o}"
+    );
+}
+
+// @spec CRED-SRC-011
+#[test]
+fn src_011_keychain_prompts_named_at_start() {
+    use sandbox_core::cred::Source;
+    let os = |s: &str, a: &str| Source::OsStore {
+        service: s.into(),
+        account: a.into(),
+    };
+    let (gh, npm, envy) = (
+        os("airlock", "github"),
+        os("muzzle", "npm"),
+        Source::Env(vec!["ENVY".into()]),
+    );
+    let c = [("github", &gh), ("npm", &npm), ("envy", &envy)];
+    let store = Store {
+        locked: vec!["airlock/github".into(), "npm".into()],
+        ..Default::default()
+    };
+    assert_eq!(secret::keychain_prompts(c, &store), ["github", "npm"]);
+    assert_eq!(
+        secret::keychain_prompt_notice("github"),
+        "github: macOS will ask for your password to read it (stored by another program); run muzzle secret set github to stop the prompts"
+    );
+    let store = Store::default();
+    assert!(
+        secret::keychain_prompts(c, &store).is_empty(),
+        "missing items don't prompt"
     );
 }
 

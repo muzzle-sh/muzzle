@@ -36,12 +36,15 @@ Terms used throughout:
 
 - [x] **CRED-SRC-001**: The system shall read `env:` sources from muzzle's launching environment at session start.
 - [x] **CRED-SRC-002**: If a `file:` source path is relative, lies inside a `read` or `write` grant, is not owned by the current uid, is group- or world-readable, or is a symlink, then the system shall abort session start with an error naming the path and the failed check.
-- [x] **CRED-SRC-003**: The system shall read `file:` and `os-store:` sources on first use, on a dedicated resolver thread, and never on a proxy worker thread.
+- [x] **CRED-SRC-003**: Except as CRED-SRC-012 requires, the system shall read `file:` and `os-store:` sources on first use, on a dedicated resolver thread, and never on a proxy worker thread.
 - [x] **CRED-SRC-004**: While a credential's resolution is in progress, the system shall make requests that need it wait for at most 30 s. If the wait expires, then the system shall deny those requests with `credential_unavailable`, and let the resolution continue for later requests.
 - [x] **CRED-SRC-005**: The system shall resolve `os-store:<service>/<account>` from a Keychain generic-password item on macOS, and from the Secret Service (`org.freedesktop.secrets`) by `service` and `account` attributes on Linux.
 - [x] **CRED-SRC-006**: When reading a `file:` source, the system shall strip one trailing LF or CRLF.
 - [x] **CRED-SRC-007**: If a resolved value is shorter than 8 bytes or contains a byte in `0x00`–`0x1F` or `0x7F`, then the system shall treat the credential as unavailable with reason `invalid_value`.
 - [x] **CRED-SRC-008**: If a credential's source is missing, empty, unreadable or invalid, or the OS store refuses access, then the system shall treat the credential as unavailable for the rest of the session, deny every request needing it with `403` reason `credential_unavailable` and a body ending `run muzzle doctor at a terminal to see why`, and record `cred.withheld` once for that credential.
+- [x] **CRED-SRC-010**: If the credential bound to a GitHub host is unavailable (CRED-SRC-008), then for a read request to that host (`GET` or `HEAD`, `git-upload-pack`, or a GraphQL operation classified as a query) the system shall remove every `Authorization` header and forward the request, instead of denying it.
+- [x] **CRED-SRC-011**: On macOS, at session start, the system shall check each active `os-store:` credential without showing any OS dialog, and for each item that exists but this build can't read silently, emit the notice `muzzle: <name>: macOS will ask for your password to read it (stored by another program); run muzzle secret set <name> to stop the prompts`.
+- [x] **CRED-SRC-012**: On macOS, in an interactive session, the system shall resolve each credential found by CRED-SRC-011 before the agent starts, waiting for the developer's answer to the dialog without a time limit.
 - [x] **CRED-SRC-009**: The system shall hold real values in buffers zeroed on drop, lock them in memory where `RLIMIT_MEMLOCK` allows, and on macOS set `RLIMIT_CORE` to 0.
 
 ## Agent Environment

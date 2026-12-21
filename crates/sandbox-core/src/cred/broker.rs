@@ -213,7 +213,7 @@ impl Broker {
         {
             return (
                 format!(
-                    "muzzle: request to {host} denied (foreign_credential). {ANTHROPIC_HINT}\n"
+                    "muzzle: request to {host} denied: it carries a credential muzzle didn't issue. {ANTHROPIC_HINT}\n"
                 ),
                 ANTHROPIC_HINT.to_string(),
             );
@@ -234,9 +234,7 @@ impl Broker {
             ),
         };
         (
-            format!(
-                "muzzle: request to {host} carried a credential muzzle didn't issue (foreign_credential): {hint}\n"
-            ),
+            format!("muzzle: request to {host} carried a credential muzzle didn't issue: {hint}\n"),
             hint,
         )
     }
@@ -308,8 +306,7 @@ impl Broker {
             return Err(deny(
                 503,
                 "audit_degraded",
-                "muzzle: the audit log is unavailable; requests are denied (audit_degraded)\n"
-                    .into(),
+                "muzzle: the audit log is unavailable; requests are denied\n".into(),
             ));
         }
         let host = req.host.clone();
@@ -380,7 +377,11 @@ impl Broker {
                 if !direct && basic.is_none() {
                     continue;
                 }
-                let secret = self.secret(b, &host)?;
+                let secret = match self.secret(b, &host) {
+                    Ok(s) => s,
+                    Err(_) if anonymous_read(req, &host) => return Ok(strip_auth(self, req)),
+                    Err(d) => return Err(d),
+                };
                 req.headers[i].value = match basic {
                     Some(d) => format!(
                         "Basic {}",
@@ -413,7 +414,11 @@ impl Broker {
                 Some((*b, inj.clone()))
             });
             if let Some((b, inj)) = injector {
-                let secret = self.secret(b, &host)?;
+                let secret = match self.secret(b, &host) {
+                    Ok(s) => s,
+                    Err(_) if anonymous_read(req, &host) => return Ok(strip_auth(self, req)),
+                    Err(d) => return Err(d),
+                };
                 let s = String::from_utf8_lossy(secret.expose()).into_owned();
                 let (name, value) = match inj {
                     Inject::Header {
@@ -480,10 +485,43 @@ impl Broker {
     }
 }
 
+/// A read on a GitHub host, which GitHub serves without a token for public data (CRED-SRC-010).
+// @spec CRED-SRC-010
+fn anonymous_read(req: &Request, host: &str) -> bool {
+    let github = host == "github.com"
+        || host.ends_with(".github.com")
+        || host == "githubusercontent.com"
+        || host.ends_with(".githubusercontent.com");
+    if !github {
+        return false;
+    }
+    let path = req.path();
+    let receive = path.ends_with("/git-receive-pack")
+        || req
+            .query_params()
+            .iter()
+            .any(|(k, v)| *k == "service" && *v == "git-receive-pack");
+    match req.method.to_ascii_uppercase().as_str() {
+        "GET" | "HEAD" => !receive,
+        "POST" if path.ends_with("/git-upload-pack") => true,
+        "POST" if path == "/graphql" || path == "/api/graphql" => {
+            crate::gate::graphql::classify_request(req) == Some(crate::gate::GraphqlOp::Query)
+        }
+        _ => false,
+    }
+}
+
+/// Remove every auth-carrying header, so nothing the agent sent (a placeholder) goes upstream.
+fn strip_auth(b: &Broker, req: &mut Request) -> Vec<Applied> {
+    req.headers.retain(|h| !b.is_auth_header(&h.name));
+    vec![]
+}
+
 /// The 403 body for a credential that couldn't be resolved (CRED-SRC-008).
 // @spec CRED-SRC-008
-pub fn unavailable_body(name: &str, host: &str, reason: &str) -> String {
+// @spec GATE-MSG-001
+pub fn unavailable_body(name: &str, host: &str, _reason: &str) -> String {
     format!(
-        "muzzle: credential {name} is unavailable for {host} ({reason}); run muzzle doctor at a terminal to see why\n"
+        "muzzle: credential {name} can't be read, so muzzle refuses requests to {host} that need it; run muzzle doctor at a terminal to see why\n"
     )
 }

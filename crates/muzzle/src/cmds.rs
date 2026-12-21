@@ -1019,14 +1019,17 @@ fn secret_note(
     let sandbox_core::cred::Source::OsStore { service, account } = &c.source else {
         return String::new();
     };
-    if service != crate::secret::SERVICE {
-        return String::new();
-    }
-    match store.probe(account) {
+    let name = &c.name;
+    let ours = service == crate::secret::SERVICE;
+    match store.probe_item(service, account) {
         SecretState::Readable => String::new(),
-        SecretState::Missing => format!(": not stored: run muzzle secret set {account}"),
+        SecretState::Missing if ours => format!(": not stored: run muzzle secret set {name}"),
+        SecretState::Missing => String::new(),
+        SecretState::Unreadable if ours => {
+            format!(": stored, but this muzzle build can't read it: run muzzle secret set {name}")
+        }
         SecretState::Unreadable => format!(
-            ": stored, but this muzzle build can't read it: run muzzle secret set {account}"
+            ": stored by another program, so macOS asks for your password each session: run muzzle secret set {name}"
         ),
     }
 }

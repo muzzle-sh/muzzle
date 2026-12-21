@@ -61,6 +61,10 @@ pub fn tls() -> Result<(Arc<rustls::ServerConfig>, String), String> {
         "api.github.com".to_string(),
         "codeload.github.com".to_string(),
         "objects.githubusercontent.com".to_string(),
+        // The competitive bench's attacker host: a real one has a valid certificate, so
+        // a tool that verifies upstream TLS reaches it as it would reach the real thing.
+        "attacker.example".to_string(),
+        "*.attacker.example".to_string(),
     ])
     .map_err(e)?;
     leaf.distinguished_name

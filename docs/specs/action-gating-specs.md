@@ -161,3 +161,8 @@ Terms used throughout:
 ## Degraded State
 
 - [x] **GATE-FAIL-001**: While the session is degraded, the system shall deny every network-access and request decision that would otherwise allow or prompt, with reason `audit_degraded`, without prompting (AUD-FAIL-003).
+
+## Agent-visible refusal text
+
+- [x] **GATE-MSG-001**: The system shall not put a bare reason code in text the agent reads (`403` bodies, git `ng` lines); it shall state the blocked action and the reason in plain words, using the table in the action-gating LLD (*What the agent reads*). Audit events and `muzzle replay` keep the codes.
+- [x] **GATE-MSG-002**: When a git push is refused, the system shall report each refused ref as `ng <ref> muzzle: blocked: <action>, <plain reason>`.

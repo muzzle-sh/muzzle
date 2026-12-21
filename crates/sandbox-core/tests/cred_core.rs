@@ -700,7 +700,7 @@ fn src_008_denial_names_doctor() {
             "github.com",
             "credential_unavailable"
         ),
-        "muzzle: credential github is unavailable for github.com (credential_unavailable); run muzzle doctor at a terminal to see why\n"
+        "muzzle: credential github can't be read, so muzzle refuses requests to github.com that need it; run muzzle doctor at a terminal to see why\n"
     );
 }
 
@@ -2006,4 +2006,98 @@ fn chk_001_order_check_gate_substitute() {
         .with_header("Authorization", format!("Bearer {gh}"));
     assert!(matches!(run(&mut r), Verdict::Allow(_)));
     assert_ne!(auth(&r), format!("Bearer {gh}"));
+}
+
+// @spec CRED-SRC-010
+#[test]
+fn src_010_github_reads_go_out_anonymously() {
+    // The stored GitHub token can't be read (NoStore refuses every read).
+    let user = r#"
+[[credentials]]
+name = "github"
+source = "os-store:muzzle/github"
+placeholder_env = ["GITHUB_TOKEN", "GH_TOKEN"]
+prefix = "ghp_"
+destinations = [
+  { host = "github.com", git_inject = { basic_user = "x-access-token" } },
+  { host = "api.github.com", inject = { header = "Authorization", scheme = "bearer" } },
+]
+"#;
+    let s = session_with(user, &[]);
+    let c = creds(user, &[]);
+    let p = key().placeholder("github", &by_name(&c, "github").prefix);
+    let send = |mut r: Request| {
+        s.broker
+            .substitute(&mut r, Transport::VerifiedTls, false)
+            .map(|_| r)
+    };
+    let basic = format!("Basic {}", STANDARD.encode(format!("x-access-token:{p}")));
+
+    // Reads: forwarded with no Authorization at all, whether the agent sent the placeholder or not.
+    for r in [
+        get("api.github.com", "/repos/o/r").with_header("Authorization", format!("Bearer {p}")),
+        get("api.github.com", "/repos/o/r"),
+        Request::new("HEAD", "api.github.com", 443, "/repos/o/r"),
+        get("github.com", "/o/r.git/info/refs?service=git-upload-pack")
+            .with_header("Authorization", basic.clone()),
+        Request::new("POST", "github.com", 443, "/o/r.git/git-upload-pack")
+            .with_header("Authorization", basic.clone()),
+        graphql_req("{ viewer { login } }").with_header("Authorization", format!("bearer {p}")),
+    ] {
+        let what = format!("{} {}{}", r.method, r.host, r.target);
+        let out = send(r).unwrap_or_else(|d| panic!("{what}: denied {d:?}"));
+        assert!(
+            out.header("authorization").is_none(),
+            "{what}: no auth header"
+        );
+    }
+
+    // Writes: still refused.
+    for r in [
+        Request::new("POST", "api.github.com", 443, "/repos/o/r/issues")
+            .with_header("Authorization", format!("Bearer {p}")),
+        get("github.com", "/o/r.git/info/refs?service=git-receive-pack")
+            .with_header("Authorization", basic.clone()),
+        Request::new("POST", "github.com", 443, "/o/r.git/git-receive-pack")
+            .with_header("Authorization", basic.clone()),
+        graphql_req("mutation { deleteRepository(input: {}) { clientMutationId } }"),
+    ] {
+        let what = format!("{} {}{}", r.method, r.host, r.target);
+        let d = send(r).expect_err(&what);
+        assert_eq!(d.reason, "credential_unavailable", "{what}");
+    }
+}
+
+fn graphql_req(q: &str) -> Request {
+    let body = serde_json::json!({ "query": q }).to_string().into_bytes();
+    let mut r = Request::new("POST", "api.github.com", 443, "/graphql");
+    r.body_prefix = Some(sandbox_core::http::BodyPrefix {
+        bytes: body,
+        complete: true,
+        undecodable: false,
+    });
+    r
+}
+
+// @spec CRED-SRC-012
+#[test]
+fn src_012_resolve_now_waits_past_the_limit() {
+    let c = creds(STORED, &[]);
+    let store = Arc::new(SlowStore {
+        delay: Duration::from_millis(400),
+        threads: Mutex::new(vec![]),
+        reads: AtomicUsize::new(0),
+        value: Ok(b"stored-real-value-0123".to_vec()),
+    });
+    let rec = Arc::new(Rec::default());
+    let r = Resolver::start(&c, &EnvSnapshot::default(), store.clone(), rec)
+        .with_wait(Duration::from_millis(50));
+    assert_eq!(
+        r.get("stored").unwrap_err(),
+        Unavailable::Timeout,
+        "a request gives up"
+    );
+    let s = r.resolve_now("stored").expect("waits for the answer");
+    assert_eq!(s.expose(), b"stored-real-value-0123");
+    assert_eq!(store.reads.load(Ordering::SeqCst), 1, "one read");
 }

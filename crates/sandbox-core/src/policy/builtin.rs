@@ -20,6 +20,7 @@ pub const PRESET_NAMES: &[&str] = &[
     "node",
     "python",
     "go",
+    "java",
     "registries",
 ];
 
@@ -110,6 +111,18 @@ allow = [
 ]
 "#;
 
+// JDK install roots (paths that don't exist are skipped) and the Maven and Gradle caches. Not
+// `~/.m2/settings.xml` or `~/.gradle/gradle.properties`: both often hold repository passwords
+// (CLI-PRE-011). The inherited JAVA_HOME is granted at session start (CLI-PRE-010).
+// @spec CLI-PRE-001, CLI-PRE-011
+const JAVA: &str = r#"
+[filesystem]
+read = ["~/.sdkman/candidates/java", "~/.jenv", "~/.asdf/installs/java", "{data_home}/mise/installs/java", "~/.jdks", "{cache_home}/coursier/arc", "~/Library/Java/JavaVirtualMachines"]
+write = ["~/.m2/repository", "~/.gradle/caches", "~/.gradle/wrapper"]
+[network]
+allow = ["repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org", "plugins-artifacts.gradle.org", "services.gradle.org", "downloads.gradle.org"]
+"#;
+
 const GO_MACOS: &str = r#"
 [filesystem]
 write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "~/Library/Caches/go-build"]
@@ -136,6 +149,7 @@ pub fn preset_source(name: &str) -> Option<&'static str> {
         "python" => PYTHON,
         "go" if cfg!(target_os = "macos") => GO_MACOS,
         "go" => GO_LINUX,
+        "java" => JAVA,
         "registries" => REGISTRIES,
         _ => return None,
     })

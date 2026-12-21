@@ -281,6 +281,7 @@ The agent must be able to read the trust files, so they can't live in the protec
 - **Platform roots:**
   - **Linux:** the system bundle (first of the paths above).
   - **macOS:** the System Roots keychain's anchors, plus certificates from the admin and user trust-settings domains that are trusted as roots for the SSL policy (`SecTrustSettingsCopyCertificates`, `SecTrustSettingsCopyTrustSettings`). Certificates the user or admin marked as distrusted are excluded.
+  - **Either OS:** an inherited `SSL_CERT_FILE` or `SSL_CERT_DIR` never replaces the platform roots. Those files are inherited CAs and are *added* to the bundle. Common loaders (`rustls-native-certs`) read only those variables when they are set, so muzzle reads the OS store directly. Otherwise a developer whose `SSL_CERT_FILE` names a single corporate or test root would get a session where every public host fails to verify.
 - Duplicates are removed by certificate hash. Output order: inherited, platform, muzzle CA.
 
 ### Rebuilding
@@ -302,7 +303,7 @@ The agent must be able to read the trust files, so they can't live in the protec
 
 Several of these are claims about specific client versions. They are tracked as checks to run before Phase 5 tests (TODO).
 
-**macOS Keychain-only clients** (Go programs such as `gh`, `rustls-platform-verifier`, Security.framework tools) ignore these variables:
+**macOS Keychain-only clients** (programs built with Go before 1.27, such as `gh` before 2.101.0; `rustls-platform-verifier`; Security.framework tools) ignore these variables:
 - On **tunneled** hosts they work unchanged.
 - On **intercepted** hosts, which always include the code-and-package hosts, they fail TLS until `muzzle trust install`. This is documented, and `net.request` records the client-side handshake failure as `client_tls_untrusted`.
 
@@ -412,6 +413,7 @@ All six confirm the design. No spec changes.
 | `rustls-native-certs` 0.8.5 | Honors `SSL_CERT_FILE` on macOS, replacing the system roots, so `bundle.pem` must keep the system roots (it does). |
 | Node 25 (extra) | Honors `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE`. |
 | Go 1.26 (extra) | Ignores `SSL_CERT_FILE` on macOS, as designed (Keychain-only client: `trust install`). |
+| Go 1.27 (extra) | Honors `SSL_CERT_FILE` on macOS: `gh` 2.101.0 (Go 1.27.1) and 2.106.1 pass TLS on an intercepted host without `trust install`; 2.100.0 (Go 1.26.8) and 2.92.0 fail (checked 2026-12-20). |
 
 ### Deferred
 1. SOCKS5, for clients and as an upstream.

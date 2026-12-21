@@ -260,7 +260,15 @@ impl Resolver {
     /// The credential's real value, waiting for a resolution in progress (CRED-SRC-004).
     // @spec CRED-SRC-004
     pub fn get(&self, name: &str) -> Result<Arc<Secret>, Unavailable> {
-        let deadline = Instant::now() + self.wait;
+        self.get_until(name, Some(Instant::now() + self.wait))
+    }
+    /// The credential's real value, waiting for its resolution without a time limit: a
+    /// Keychain dialog shown at session start, before the agent runs (CRED-SRC-012).
+    // @spec CRED-SRC-012
+    pub fn resolve_now(&self, name: &str) -> Result<Arc<Secret>, Unavailable> {
+        self.get_until(name, None)
+    }
+    fn get_until(&self, name: &str, deadline: Option<Instant>) -> Result<Arc<Secret>, Unavailable> {
         let mut states = self.shared.states.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             match states.get(name) {
@@ -277,14 +285,20 @@ impl Resolver {
                         .send((name.to_string(), src));
                 }
                 Some(State::InProgress) => {
-                    let now = Instant::now();
-                    if now >= deadline {
-                        return Err(Unavailable::Timeout);
-                    }
+                    let wait = match deadline {
+                        None => Duration::from_secs(3600),
+                        Some(d) => {
+                            let now = Instant::now();
+                            if now >= d {
+                                return Err(Unavailable::Timeout);
+                            }
+                            d - now
+                        }
+                    };
                     states = self
                         .shared
                         .changed
-                        .wait_timeout(states, deadline - now)
+                        .wait_timeout(states, wait)
                         .unwrap_or_else(|e| e.into_inner())
                         .0;
                 }

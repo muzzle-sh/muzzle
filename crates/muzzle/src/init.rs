@@ -111,6 +111,18 @@ pub fn detect_toolchains(project_root: &Path) -> Vec<&'static str> {
     if has("go.mod") {
         out.push("go");
     }
+    if [
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+    ]
+    .iter()
+    .any(|f| has(f))
+    {
+        out.push("java");
+    }
     out
 }
 

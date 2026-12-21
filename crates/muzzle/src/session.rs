@@ -1506,6 +1506,13 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     {
         spec.write.push(c.write_dir.clone());
     }
+    // @spec CLI-PRE-010
+    if policy.presets.iter().any(|p| p == "java")
+        && let Some(j) = seed::java_home(&home, &snapshot, Platform::host())
+        && !spec.read.contains(&j)
+    {
+        spec.read.push(j);
+    }
     // The muzzle binary itself, so nested runs pass through (CLI-NEST-004).
     if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize)
         && !spec.read.contains(&exe)
@@ -1648,6 +1655,29 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         os_store(&snapshot),
         hub.clone(),
     ));
+    // Keychain items macOS will ask the password for: say so, and in an interactive session
+    // ask now, while the developer is at the terminal, not minutes into the agent's work.
+    // @spec CRED-SRC-011, CRED-SRC-012
+    #[cfg(target_os = "macos")]
+    {
+        let store = crate::ostore::System::new(&snapshot);
+        let prompting = crate::secret::keychain_prompts(
+            creds.iter().map(|c| (c.name.as_str(), &c.source)),
+            &store,
+        );
+        for name in &prompting {
+            notices.emit(Notice {
+                severity: Severity::Warning,
+                text: crate::secret::keychain_prompt_notice(name),
+                fix: None,
+            });
+        }
+        if pty_pair.is_some() {
+            for name in &prompting {
+                let _ = resolver.resolve_now(name);
+            }
+        }
+    }
     let broker = Arc::new(Broker::new(creds.clone(), &key, resolver, hub.clone()));
     *hub.broker.lock().unwrap_or_else(|e| e.into_inner()) = Some(broker.clone());
     let unknown_deny = policy.network.unknown == Unknown::Deny;

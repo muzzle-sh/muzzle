@@ -342,6 +342,14 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         }
         let dir = base.join(i.to_string());
         let (proj, cfg) = (dir.join("proj"), dir.join("config/muzzle"));
+        if let Some(Err(e)) =
+            std::env::var_os(SHARED_CA_VAR).map(|ca| seed_ca(Path::new(&ca), &dir.join("state")))
+        {
+            eprintln!("FAIL {} (setup): {SHARED_CA_VAR}: {e}", s.name);
+            failed += 1;
+            results.push(serde_json::json!({"name": s.name, "result": "fail", "note": "shared CA unreadable"}));
+            continue;
+        }
         let made = std::fs::create_dir_all(&proj)
             .and_then(|_| std::fs::create_dir_all(&cfg))
             .and_then(|_| {
@@ -546,6 +554,32 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         return 1;
     }
     (failed > 0) as i32
+}
+
+/// Names a directory holding a muzzle CA that every scenario uses (REL-COMPAT-010).
+pub const SHARED_CA_VAR: &str = "MUZZLE_COMPAT_CA";
+
+/// Copy the CA in `from` (`ca.key`, `ca.crt`, and `ca.der` when present) into
+/// `<state_home>/muzzle/ca`, the key 0600 in a 0700 directory, so the session uses the CA the
+/// runner trusts instead of making its own (REL-COMPAT-010).
+// @spec REL-COMPAT-010
+pub fn seed_ca(from: &Path, state_home: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let key = std::fs::read(from.join("ca.key"))?;
+    let crt = std::fs::read(from.join("ca.crt"))?;
+    let ca = state_home.join("muzzle/ca");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&ca)?;
+    std::fs::set_permissions(&ca, std::fs::Permissions::from_mode(0o700))?;
+    std::fs::write(ca.join("ca.key"), key)?;
+    std::fs::set_permissions(ca.join("ca.key"), std::fs::Permissions::from_mode(0o600))?;
+    std::fs::write(ca.join("ca.crt"), crt)?;
+    if let Ok(der) = std::fs::read(from.join("ca.der")) {
+        std::fs::write(ca.join("ca.der"), der)?;
+    }
+    Ok(())
 }
 
 /// The variables whose values the runner never prints or writes (REL-COMPAT-005).

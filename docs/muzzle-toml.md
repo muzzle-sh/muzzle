@@ -70,11 +70,11 @@ allow = ["api.example.com"]
 ### `extends`
 
 Presets: `claude-code`, `codex`, `cursor-agent` (an agent's config dirs, API hosts and credential
-binding), `rust`, `node`, `python`, `go` (a toolchain's installs, caches and registries), and
+binding), `rust`, `node`, `python`, `go`, `java` (a toolchain's installs, caches and registries), and
 `registries` (package downloads from npm, PyPI, crates.io and the Go proxy; network only).
 `muzzle run` applies the agent preset by itself for `claude`, `codex` and `cursor-agent`, with
-`registries` after it; `muzzle init` writes both, then adds toolchain presets from `Cargo.toml`, `package.json`, `pyproject.toml` and
-`go.mod`. Unknown names are errors.
+`registries` after it; `muzzle init` writes both, then adds toolchain presets from `Cargo.toml`, `package.json`, `pyproject.toml`,
+`go.mod`, `pom.xml` and Gradle build files. Unknown names are errors.
 
 ### `[filesystem]`
 

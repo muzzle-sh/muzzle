@@ -67,6 +67,7 @@ pub fn seeds_for(preset: &str, platform: Platform, env: &EnvSnapshot) -> Seeds {
         "node" => dirs(&["~/.npm", "~/.yarn/berry"]),
         "python" => dirs(&["{cache_home}/pip", "{cache_home}/uv"]),
         "go" => dirs(&["~/go/pkg/mod", "~/go/pkg/sumdb", go_build_cache(platform)]),
+        "java" => dirs(&["~/.m2/repository", "~/.gradle/caches", "~/.gradle/wrapper"]),
         _ => Seeds::default(),
     }
 }
@@ -95,6 +96,28 @@ pub fn claude_config(home: &Path, env: &EnvSnapshot) -> ClaudeConfig {
             }
         }
     }
+}
+
+/// The inherited `JAVA_HOME` the `java` preset may read: an existing absolute directory, not
+/// home itself or an ancestor of it, and not in or over a protected path.
+// @spec CLI-PRE-010
+pub fn java_home(home: &Path, env: &EnvSnapshot, platform: Platform) -> Option<PathBuf> {
+    let p = PathBuf::from(env.get("JAVA_HOME")?);
+    if !p.is_absolute() || !p.is_dir() || home.starts_with(&p) {
+        return None;
+    }
+    let protected = sandbox_core::policy::builtin::protected_paths(platform)
+        .into_iter()
+        .map(|g| match g.strip_prefix("~/") {
+            Some(r) => home.join(r),
+            None => PathBuf::from(g),
+        });
+    for f in protected {
+        if p.starts_with(&f) || f.starts_with(&p) {
+            return None;
+        }
+    }
+    Some(p)
 }
 
 /// The largest `config.yml` copied into the session's gh config dir.

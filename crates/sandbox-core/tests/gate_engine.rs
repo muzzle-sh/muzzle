@@ -1141,3 +1141,108 @@ fn net_003_unknown_host_denied_at_once_with_a_notice() {
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(y.opens(), 0);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Agent-visible refusal text
+
+// @spec GATE-MSG-001
+#[test]
+fn msg_001_bodies_carry_no_bare_codes() {
+    let mut out: Vec<Verdict> = vec![];
+    let ni = GateConfig {
+        interactive: false,
+        ..cfg()
+    };
+    let x = t_with(test_rules(), ni);
+    out.push(x.net("ni.example.com").join().unwrap());
+    out.push(x.eval("DELETE", "/x").join().unwrap());
+    let x = t_with(
+        vec![],
+        GateConfig {
+            unknown_deny: true,
+            ..cfg()
+        },
+    );
+    out.push(x.net("u.example.com").join().unwrap());
+    let x = t_with(test_rules(), cfg());
+    out.push(x.eval("PURGE", "/x").join().unwrap());
+    for i in 1..=2 {
+        let h = x.net("r.example.com");
+        x.shown(i);
+        x.press(b"d");
+        out.push(h.join().unwrap());
+    }
+    out.push(x.net("r.example.com").join().unwrap());
+    let x = t_with(
+        vec![],
+        GateConfig {
+            prompt_timeout: Duration::from_millis(200),
+            ..cfg()
+        },
+    );
+    out.push(x.net("slow.example.com").join().unwrap());
+    let x = t();
+    x.gate.set_degraded();
+    out.push(x.net("d.example.com").join().unwrap());
+    let x = t();
+    x.gate.shutdown();
+    out.push(x.net("s.example.com").join().unwrap());
+
+    let mut seen = std::collections::BTreeSet::new();
+    for v in out {
+        let Verdict::Deny { reason, body } = v else {
+            panic!("expected a deny, got {v:?}")
+        };
+        let code = reason.split(':').next().unwrap().to_string();
+        assert!(
+            !body.contains(&code),
+            "{reason}: body names the code: {body}"
+        );
+        assert!(
+            body.starts_with("muzzle: ") && body.ends_with('\n'),
+            "{reason}: {body}"
+        );
+        seen.insert(code);
+    }
+    for c in [
+        "denied_noninteractive",
+        "not_allowlisted",
+        "gate_denied",
+        "user_cancelled",
+        "auto_denied_repeat",
+        "timeout",
+        "audit_degraded",
+        "shutdown",
+    ] {
+        assert!(seen.contains(c), "covered {c}: {seen:?}");
+    }
+}
+
+// @spec GATE-MSG-001
+#[test]
+fn msg_001_plain_reasons() {
+    use sandbox_core::gate::plain_reason as p;
+    assert_eq!(
+        p("denied_noninteractive"),
+        "nobody at the terminal to approve"
+    );
+    assert_eq!(p("user_cancelled"), "the developer said no");
+    assert_eq!(p("timeout"), "nobody answered the approval prompt in time");
+    assert_eq!(
+        p("gate_denied:git-push-protected-rewrite"),
+        "rule git-push-protected-rewrite refuses it"
+    );
+    for c in [
+        "auto_denied_repeat",
+        "auto_denied_flood",
+        "prompt_queue_full",
+        "shutdown",
+        "audit_degraded",
+        "not_allowlisted",
+        "credential_unavailable",
+        "something_new",
+    ] {
+        let s = p(c);
+        assert!(!s.is_empty() && !s.contains('_'), "{c}: {s}");
+    }
+}

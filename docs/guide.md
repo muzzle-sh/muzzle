@@ -184,6 +184,7 @@ Share your setup or ask for a preset in
 | `node` | read nvm/volta/fnm installs, write the npm, yarn and pnpm caches; the npm and yarn registries |
 | `python` | read pyenv and uv Pythons, write the pip and uv caches; pypi.org and files.pythonhosted.org |
 | `go` | write the module and build caches; proxy.golang.org and sum.golang.org |
+| `java` | read JDKs from SDKMAN, jenv, asdf, mise, `~/.jdks` and `~/Library/Java/JavaVirtualMachines`, plus your `JAVA_HOME`; write the Maven and Gradle caches; Maven Central and the Gradle hosts. `~/.m2/settings.xml` and `~/.gradle/gradle.properties` stay sealed: bind repository passwords as muzzle credentials |
 | `registries` | no files; downloads from npm, yarn, PyPI, crates.io and the Go proxy. Applied with the agent preset, so installs don't prompt. Publishing stays gated. Delete it from `extends` to make every registry ask |
 
 Without a toolchain preset, installs still work: uv, pip, npm, Yarn and anything else that follows

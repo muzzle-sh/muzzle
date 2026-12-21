@@ -171,13 +171,24 @@ fn init_004_toolchains() {
         "package.json",
         "requirements-dev.txt",
         "go.mod",
+        "pom.xml",
     ] {
         std::fs::write(b.root.join(f), "").unwrap();
     }
     assert_eq!(
         init::detect_toolchains(&b.root),
-        ["rust", "node", "python", "go"]
+        ["rust", "node", "python", "go", "java"]
     );
+    for f in [
+        "build.gradle",
+        "build.gradle.kts",
+        "settings.gradle",
+        "settings.gradle.kts",
+    ] {
+        let b = setup();
+        std::fs::write(b.root.join(f), "").unwrap();
+        assert_eq!(init::detect_toolchains(&b.root), ["java"], "{f}");
+    }
     for f in ["pyproject.toml", "uv.lock", "requirements.txt"] {
         let b = setup();
         std::fs::write(b.root.join(f), "").unwrap();

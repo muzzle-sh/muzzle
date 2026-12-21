@@ -1444,7 +1444,7 @@ fn push_body(caps: &str) -> Vec<u8> {
     b
 }
 
-// @spec EGR-GIT-004
+// @spec EGR-GIT-004, GATE-MSG-002
 #[test]
 fn git_004_refused_push_speaks_git() {
     use egress::git::push_rejection;
@@ -1506,8 +1506,8 @@ fn git_004_refused_push_speaks_git() {
         report,
         [
             "unpack ok\n",
-            "ng refs/heads/main muzzle: denied (denied_noninteractive)\n",
-            "ng refs/tags/v1 muzzle: denied (denied_noninteractive)\n"
+            "ng refs/heads/main muzzle: blocked: push to main, nobody at the terminal to approve\n",
+            "ng refs/tags/v1 muzzle: blocked: push to tag v1, nobody at the terminal to approve\n"
         ]
     );
 
@@ -1517,7 +1517,7 @@ fn git_004_refused_push_speaks_git() {
         "/o/r.git/git-receive-pack",
         &push_body("report-status"),
         text,
-        "r",
+        "user_cancelled",
     )
     .unwrap();
     let report: Vec<Option<String>> = pkts(&out)
@@ -1528,9 +1528,33 @@ fn git_004_refused_push_speaks_git() {
         report,
         [
             Some("unpack ok\n".into()),
-            Some("ng refs/heads/main muzzle: denied (r)\n".into()),
-            Some("ng refs/tags/v1 muzzle: denied (r)\n".into()),
+            Some(
+                "ng refs/heads/main muzzle: blocked: push to main, the developer said no\n".into()
+            ),
+            Some("ng refs/tags/v1 muzzle: blocked: push to tag v1, the developer said no\n".into()),
             None
         ]
+    );
+}
+
+// @spec GATE-MSG-002
+#[test]
+fn msg_002_refused_delete_names_the_branch() {
+    let z = "0".repeat(40);
+    let old = "1".repeat(40);
+    let line = format!("{old} {z} refs/heads/keep\0report-status\n");
+    let body = format!("{:04x}{line}0000", line.len() + 4).into_bytes();
+    let out = egress::git::push_rejection(
+        "POST",
+        "/o/r.git/git-receive-pack",
+        &body,
+        "",
+        "gate_denied:git-push-delete",
+    )
+    .unwrap();
+    let s = String::from_utf8_lossy(&out);
+    assert!(
+        s.contains("ng refs/heads/keep muzzle: blocked: delete branch keep, rule git-push-delete refuses it\n"),
+        "{s}"
     );
 }

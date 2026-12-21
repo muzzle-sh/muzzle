@@ -159,11 +159,31 @@ pub fn linux_bundle(candidates: &[&Path]) -> Option<PathBuf> {
 pub fn platform_roots() -> Vec<Vec<u8>> {
     #[cfg(target_os = "macos")]
     {
-        rustls_native_certs::load_native_certs()
-            .certs
-            .into_iter()
-            .map(|c| c.to_vec())
-            .collect()
+        // User settings override admin, which override system; the first domain to name a
+        // certificate decides it. No specific settings means "trusted as a root".
+        use security_framework::trust_settings::{
+            Domain, TrustSettings, TrustSettingsForCertificate as T,
+        };
+        let mut seen: HashSet<Vec<u8>> = HashSet::new();
+        let mut roots = vec![];
+        for domain in [Domain::User, Domain::Admin, Domain::System] {
+            let ts = TrustSettings::new(domain);
+            let Ok(iter) = ts.iter() else { continue };
+            for cert in iter {
+                let der = cert.to_der();
+                if seen.contains(&der) {
+                    continue;
+                }
+                let Ok(t) = ts.tls_trust_settings_for_certificate(&cert) else {
+                    continue;
+                };
+                seen.insert(der.clone());
+                if matches!(t.unwrap_or(T::TrustRoot), T::TrustRoot | T::TrustAsRoot) {
+                    roots.push(der);
+                }
+            }
+        }
+        roots
     }
     #[cfg(not(target_os = "macos"))]
     {

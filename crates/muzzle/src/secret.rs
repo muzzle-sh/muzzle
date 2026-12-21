@@ -15,6 +15,41 @@ pub trait SecretStore {
     fn rm(&self, name: &str) -> Result<(), String>;
     /// Whether `muzzle/<name>` can be read by this build without any OS dialog (CLI-DOC-004).
     fn probe(&self, name: &str) -> SecretState;
+    /// The same for an item under any service, such as airlock's (CRED-SRC-011).
+    fn probe_item(&self, service: &str, account: &str) -> SecretState {
+        if service == SERVICE {
+            self.probe(account)
+        } else {
+            SecretState::Missing
+        }
+    }
+}
+
+/// The `os-store:` credentials whose item exists but this build can't read without an OS
+/// dialog: on macOS, each read would ask for the password (CRED-SRC-011).
+// @spec CRED-SRC-011
+pub fn keychain_prompts<'a>(
+    creds: impl IntoIterator<Item = (&'a str, &'a sandbox_core::cred::Source)>,
+    store: &dyn SecretStore,
+) -> Vec<String> {
+    creds
+        .into_iter()
+        .filter_map(|(name, src)| match src {
+            sandbox_core::cred::Source::OsStore { service, account }
+                if store.probe_item(service, account) == SecretState::Unreadable =>
+            {
+                Some(name.to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The session-start notice for one of them (CRED-SRC-011).
+pub fn keychain_prompt_notice(name: &str) -> String {
+    format!(
+        "{name}: macOS will ask for your password to read it (stored by another program); run muzzle secret set {name} to stop the prompts"
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

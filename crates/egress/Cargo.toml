@@ -28,7 +28,9 @@ bytes = "1"
 tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-rustls-native-certs = "0.8"
+# The OS trust store, read directly: rustls-native-certs reads only SSL_CERT_FILE/SSL_CERT_DIR
+# when either is set, which would drop the platform roots (EGR-TRUST-004).
+security-framework = "3"
 
 [dev-dependencies]
 tempfile = "3"

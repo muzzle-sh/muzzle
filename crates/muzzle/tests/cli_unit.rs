@@ -926,7 +926,7 @@ fn pre_007_agent_presets_read_node_install_trees() {
     }
 }
 
-// @spec CLI-PRE-001, CLI-PRE-009
+// @spec CLI-PRE-001, CLI-PRE-009, CLI-PRE-011
 #[test]
 fn pre_001_presets() {
     let go_cache = if cfg!(target_os = "macos") {
@@ -1002,6 +1002,27 @@ fn pre_001_presets() {
             &["proxy.golang.org", "sum.golang.org"],
         ),
         (
+            "java",
+            &[
+                "~/.sdkman/candidates/java",
+                "~/.jenv",
+                "~/.asdf/installs/java",
+                "{data_home}/mise/installs/java",
+                "~/.jdks",
+                "{cache_home}/coursier/arc",
+                "~/Library/Java/JavaVirtualMachines",
+            ],
+            &["~/.m2/repository", "~/.gradle/caches", "~/.gradle/wrapper"],
+            &[
+                "repo.maven.apache.org",
+                "repo1.maven.org",
+                "plugins.gradle.org",
+                "plugins-artifacts.gradle.org",
+                "services.gradle.org",
+                "downloads.gradle.org",
+            ],
+        ),
+        (
             "registries",
             &[],
             &[],
@@ -1044,6 +1065,7 @@ fn pre_001_presets() {
             "node",
             "python",
             "go",
+            "java",
             "registries"
         ]
     );
@@ -1124,6 +1146,10 @@ fn pre_003_seeds() {
         seed::seeds_for("go", p, &e).dirs,
         ["~/go/pkg/mod", "~/go/pkg/sumdb", go_cache]
     );
+    assert_eq!(
+        seed::seeds_for("java", p, &e).dirs,
+        ["~/.m2/repository", "~/.gradle/caches", "~/.gradle/wrapper"]
+    );
     for n in builtin::PRESET_NAMES
         .iter()
         .filter(|n| **n != "claude-code")
@@ -1171,6 +1197,49 @@ fn pre_005_claude_config_dir() {
         seed::Seeds::default(),
         "no seeds when set"
     );
+}
+
+// @spec CLI-PRE-011
+#[test]
+fn pre_011_java_keeps_build_secrets_sealed() {
+    let (r, w, _) = preset_lists("java");
+    for secret in [
+        "~/.m2/settings.xml",
+        "~/.gradle/gradle.properties",
+        "~/.m2",
+        "~/.gradle",
+    ] {
+        assert!(
+            !r.iter().chain(w.iter()).any(|g| g == secret),
+            "{secret} granted"
+        );
+    }
+}
+
+// @spec CLI-PRE-010
+#[test]
+fn pre_010_java_home() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let jdk = home.join("hostedtoolcache/Java/21/x64");
+    std::fs::create_dir_all(&jdk).unwrap();
+    std::fs::create_dir_all(home.join(".ssh/jdk")).unwrap();
+    let j = |v: &str| seed::java_home(&home, &env(&[("JAVA_HOME", v)]), Platform::host());
+    assert_eq!(j(jdk.to_str().unwrap()), Some(jdk.clone()));
+    assert_eq!(
+        seed::java_home(&home, &env(&[]), Platform::host()),
+        None,
+        "unset"
+    );
+    assert_eq!(j("relative/jdk"), None, "relative");
+    assert_eq!(j(home.join("missing").to_str().unwrap()), None, "missing");
+    assert_eq!(j(home.to_str().unwrap()), None, "home itself");
+    assert_eq!(
+        j(home.join(".ssh/jdk").to_str().unwrap()),
+        None,
+        "inside a protected path"
+    );
+    assert_eq!(j(d.path().to_str().unwrap()), None, "an ancestor of home");
 }
 
 // @spec CLI-BASE-002

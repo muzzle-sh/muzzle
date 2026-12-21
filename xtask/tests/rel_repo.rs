@@ -1867,3 +1867,27 @@ fn ci_009_guest_refuses_without_the_throwaway_flag() {
     assert_eq!(o.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&o.stderr).contains("only in a throwaway VM"));
 }
+
+// @spec REL-COMPAT-010
+#[test]
+fn compat_010_nightly_shares_trusted_ca() {
+    let n = nightly();
+    let trust = &n[n
+        .find("name: trust muzzle's CA (macOS)")
+        .expect("trust step")..];
+    let step = &trust[..trust
+        .find("- run: cargo xtask compat")
+        .expect("live step after")];
+    has_all(
+        "nightly.yml trust step",
+        step,
+        &[
+            "add-trusted-cert",
+            "/Library/Keychains/System.keychain",
+            "MUZZLE_COMPAT_CA=$HOME/.local/state/muzzle/ca",
+            "$GITHUB_ENV",
+        ],
+    );
+    // Exported only once the CA is trusted: a failed trust leaves scenarios on their own CAs.
+    assert!(step.find("add-trusted-cert").unwrap() < step.find("$GITHUB_ENV").unwrap());
+}
