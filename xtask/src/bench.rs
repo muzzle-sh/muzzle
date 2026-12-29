@@ -3,9 +3,13 @@
 use serde_json::Value;
 
 /// The HLD bars.
-pub const STARTUP_P50_MS: f64 = 1.5;
+pub const STARTUP_P50_MS: f64 = 5.0;
 pub const ADDED_P99_MS: f64 = 1.0;
 pub const IDLE_RSS_MB: f64 = 15.0;
+/// Idle is idle (DASH-PERF-012, -013): each long-running process under 1 % of one CPU.
+pub const IDLE_CPU_PCT: f64 = 1.0;
+/// The dash's RSS bar (DASH-PERF-002, -012).
+pub const DASH_RSS_MB: f64 = 30.0;
 
 fn num(v: &Value, path: &[&str]) -> Result<f64, String> {
     let mut cur = v;
@@ -56,5 +60,28 @@ pub fn check(results: &Value, relax: f64) -> Result<Vec<String>, String> {
         IDLE_RSS_MB,
         "MB",
     );
+    for (key, what) in [
+        ("session_cpu_pct", "idle CPU of a session"),
+        ("detached_cpu_pct", "idle CPU of a detached supervisor"),
+        (
+            "attached_supervisor_cpu_pct",
+            "idle CPU of an attached supervisor",
+        ),
+        ("dash_cpu_pct", "idle CPU of the dash"),
+        ("attach_cpu_pct", "idle CPU of muzzle attach"),
+    ] {
+        bar(what, num(results, &["idle", key])?, IDLE_CPU_PCT, "%");
+    }
+    for (key, what, max) in [
+        (
+            "detached_rss_mb",
+            "RSS of a detached supervisor with a full history",
+            IDLE_RSS_MB,
+        ),
+        ("attach_rss_mb", "RSS of muzzle attach", IDLE_RSS_MB),
+        ("dash_rss_mb", "RSS of the dash", DASH_RSS_MB),
+    ] {
+        bar(what, num(results, &["idle", key])?, max, "MB");
+    }
     Ok(misses)
 }

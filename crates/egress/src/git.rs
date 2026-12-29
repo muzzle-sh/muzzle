@@ -131,6 +131,19 @@ fn pkt(data: &[u8]) -> Vec<u8> {
     v
 }
 
+/// `push_rejection`, with the action of some refs' `ng` lines given (GATE-MSG-003): `what`
+/// holds `(ref, action)` pairs; other refs get the action from their ref update.
+pub fn push_rejection_with(
+    method: &str,
+    target: &str,
+    body_prefix: &[u8],
+    text: &str,
+    reason: &str,
+    what: &[(String, String)],
+) -> Option<Vec<u8>> {
+    rejection(method, target, body_prefix, text, reason, what)
+}
+
 /// A denied git push, answered as git's own protocol (EGR-GIT-004): git prints neither a `403`
 /// nor its body, so the agent and the developer would never learn why. Returns the
 /// `application/x-git-receive-pack-result` body, or `None` when the request isn't a push.
@@ -141,6 +154,18 @@ pub fn push_rejection(
     body_prefix: &[u8],
     text: &str,
     reason: &str,
+) -> Option<Vec<u8>> {
+    rejection(method, target, body_prefix, text, reason, &[])
+}
+
+// @spec EGR-GIT-004, GATE-MSG-002, GATE-MSG-003, GATE-MSG-010
+fn rejection(
+    method: &str,
+    target: &str,
+    body_prefix: &[u8],
+    text: &str,
+    reason: &str,
+    overrides: &[(String, String)],
 ) -> Option<Vec<u8>> {
     let path = target.split('?').next().unwrap_or(target);
     if method != "POST" || !path.ends_with("/git-receive-pack") {
@@ -186,6 +211,11 @@ pub fn push_rejection(
             (_, Some(t)) => format!("push to tag {t}"),
             _ if *deleted => format!("delete {r}"),
             _ => format!("push to {r}"),
+        };
+        // A ref with its own action (GATE-MSG-003), kept to one line.
+        let what = match overrides.iter().find(|(o, _)| o == r) {
+            Some((_, w)) => w.replace(['\r', '\n'], " "),
+            None => what,
         };
         report.extend(pkt(
             format!("ng {r} muzzle: blocked: {what}, {why}\n").as_bytes()

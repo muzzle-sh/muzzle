@@ -158,14 +158,19 @@ action = "deny"
 reason = "deploys go through CI"
 ```
 
-The built-in rules gate force-pushes, branch deletion by push, pushes to `main`, `master` and
-`release/**`, pushes and REST writes to repos that aren't the project's, and on GitHub: REST
-deletes, GraphQL mutations, repo creation and settings, Actions secrets, access grants and gists.
+The built-in rules gate force-pushes, branch deletion by push, pushes and REST writes to repos
+that aren't the project's, and on GitHub: REST deletes, REST merges, GraphQL mutations, repo
+creation and settings, Actions secrets and access grants. They refuse, without asking, rewriting
+or deleting `main`, `master` and `release/**`, and creating gists. A fast-forward push to a
+protected branch isn't gated. A force push isn't gated when the branch's tip on the remote is the
+commit this session last pushed there (and the branch isn't protected): the agent is redoing its
+own work.
 
 Routine GraphQL work on the project's own repositories doesn't ask: opening and editing pull
-requests, reviews, comments, issues, labels, assignees and reactions. muzzle checks which
-repository each object in the mutation belongs to with a read-only GitHub query of its own;
-merging, closing and anything it can't place still ask. The project's repositories are its git
+requests, reviews, comments, issues, labels, assignees and reactions, and merging a pull request
+whose head is the commit this session last pushed to that branch. muzzle checks which repository
+each object in the mutation belongs to, and a pull request's head, with a read-only GitHub query
+of its own; closing, other merges and anything it can't place still ask. The project's repositories are its git
 remotes plus `[gating] push_repos`.
 
 To loosen a rule, replace it by `id` in your user config. For example, to let unattended agents
@@ -196,7 +201,7 @@ push_repos = ["github.com/acme-forks/*"]
 review_paths = ["scripts/git-hooks/**"]
 ```
 
-`protected_refs` adds branches whose pushes are gated. A push to a repository that isn't one of the
+`protected_refs` adds branches that can't be rewritten or deleted. A push to a repository that isn't one of the
 project's git remotes (as they were when the session started) asks first; `push_repos` lists more
 repositories pushes may go to without asking, as `host/path` globs (`*` within one path segment,
 `**` across). `git_hosts` adds self-hosted git servers to

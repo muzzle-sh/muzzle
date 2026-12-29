@@ -329,6 +329,8 @@ fn aborted_session_log_has_start_and_abort() {
         (AbortReason::KernelUnsupported, "kernel_unsupported"),
         (AbortReason::IntegrityCheckFailed, "integrity_check_failed"),
         (AbortReason::SinkOpenFailed, "sink_open_failed"),
+        (AbortReason::GuardUnavailable, "guard_unavailable"),
+        (AbortReason::UserCancelled, "user_cancelled"),
     ] {
         assert_eq!(session_abort(0, r, "").data["reason"], s);
     }
@@ -403,6 +405,13 @@ fn schema_defines_all_record_types() {
             "audit.degraded",
             "session.end",
             "session.abort",
+            "dash.connected",
+            "dash.disconnected",
+            "dash.refused",
+            "session.renamed",
+            "attach.started",
+            "attach.ended",
+            "session.stopped",
         ]
     );
 }
@@ -1232,4 +1241,36 @@ fn scrubbing_happens_before_truncation_so_a_straddling_secret_cannot_leak() {
         !v.iter().any(|r| r.to_string().contains("s3cr3t")),
         "secret prefix leaked"
     );
+}
+
+/// The kernel clock that keeps counting while the machine sleeps.
+fn sleep_counting_ns() -> u64 {
+    #[cfg(target_os = "macos")]
+    let id = libc::CLOCK_MONOTONIC;
+    #[cfg(target_os = "linux")]
+    let id = libc::CLOCK_BOOTTIME;
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: t is a valid timespec.
+    assert_eq!(unsafe { libc::clock_gettime(id, &mut t) }, 0);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+// @spec AUD-REC-004
+#[test]
+fn ev_ns_clock_counts_time_asleep() {
+    use sandbox_core::audit::time::{clock_ns, now_ns};
+    // clock_ns reads the sleep-counting clock (Rust's Instant doesn't count sleep).
+    let a = sleep_counting_ns();
+    let c = clock_ns();
+    let b = sleep_counting_ns();
+    assert!(a <= c && c <= b, "{a} <= {c} <= {b}");
+    // now_ns is that clock minus a fixed start.
+    let off1 = clock_ns() as i128 - now_ns() as i128;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let off2 = clock_ns() as i128 - now_ns() as i128;
+    assert!((off1 - off2).abs() < 1_000_000, "{off1} vs {off2}");
+    assert!(now_ns() < clock_ns());
 }

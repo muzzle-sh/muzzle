@@ -6,6 +6,7 @@
 pub mod env;
 pub mod exit;
 pub mod lifecycle;
+pub mod limits;
 pub mod pty;
 pub mod signals;
 pub mod spawn;

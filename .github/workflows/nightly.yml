@@ -55,6 +55,15 @@ jobs:
         run: |
           curl -fsSL https://claude.ai/install.sh | bash || echo "Claude Code not installed"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # The Maven scenarios compile for Java 17; ubuntu-22.04's default JDK is 11. The image's
+      # JDK 17 sits outside the home folder, as the scenarios' probe needs.
+      - name: use JDK 17 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          if [ -n "${JAVA_HOME_17_X64:-}" ]; then
+            echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+            echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          fi
       # gh builds that trust only the Keychain need muzzle's CA there, as a developer's first
       # run offers. `muzzle trust install` asks for the password in a dialog, which waits
       # forever on a runner's unattended desktop, so trust the CA as admin instead (the runner

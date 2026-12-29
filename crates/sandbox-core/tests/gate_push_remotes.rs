@@ -175,6 +175,36 @@ fn push_009_remotes_come_from_the_project_config() {
     assert!(project_remotes(e.path()).is_empty());
 }
 
+// @spec GATE-PUSH-009
+#[test]
+fn push_009_linked_worktree_reads_the_common_config() {
+    let d = tempfile::tempdir().unwrap();
+    let main = d.path().join("main");
+    let wt = d.path().join("wt");
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@e"])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    fs::create_dir(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(
+        &main,
+        &["remote", "add", "origin", "https://github.com/acme/app.git"],
+    );
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    git(
+        &main,
+        &["worktree", "add", "-q", "-b", "lane", wt.to_str().unwrap()],
+    );
+    assert_eq!(project_remotes(&wt), ["https://github.com/acme/app.git"]);
+}
+
 // @spec GATE-GQL-007
 #[test]
 fn gql_007_rest_paths_name_their_repository() {

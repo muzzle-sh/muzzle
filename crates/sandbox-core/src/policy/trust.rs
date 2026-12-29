@@ -128,29 +128,11 @@ fn read_entry(path: &Path) -> std::io::Result<Option<TrustEntry>> {
 /// `.git` back. Only `git worktree add` writes that pair.
 // @spec POL-TRUST-012
 pub fn repo_key(project_root: &Path) -> Option<PathBuf> {
-    let root = fs::canonicalize(project_root).ok()?;
-    let dotgit = root.join(".git");
-    let md = fs::symlink_metadata(&dotgit).ok()?;
-    if md.is_dir() {
-        return fs::canonicalize(&dotgit).ok();
+    match super::root::git_link(project_root) {
+        super::root::GitLink::Dir(d) => Some(d),
+        super::root::GitLink::Worktree { common, .. } => Some(common),
+        _ => None,
     }
-    if !md.is_file() || md.len() > 4096 {
-        return None;
-    }
-    let text = fs::read_to_string(&dotgit).ok()?;
-    let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
-    let admin = fs::canonicalize(root.join(target)).ok()?;
-    let parent = admin.parent()?;
-    if parent.file_name()? != "worktrees" {
-        return None;
-    }
-    let common = parent.parent()?.to_path_buf();
-    if !fs::symlink_metadata(&common).ok()?.is_dir() {
-        return None;
-    }
-    let back = fs::read_to_string(admin.join("gitdir")).ok()?;
-    let back = fs::canonicalize(Path::new(back.trim_end_matches(['\n', '\r']))).ok()?;
-    (back == dotgit).then_some(common)
 }
 
 /// `--trust-policy`: the project file must exist and hash to `pin` (POL-TRUST-013).
@@ -455,6 +437,12 @@ pub fn effective_grants(l: &PolicyLayer) -> Vec<String> {
             .push_repos
             .iter()
             .map(|r| format!("push repo {}", r.value)),
+    );
+    g.extend(
+        l.gating
+            .ci_paths
+            .iter()
+            .map(|r| format!("CI path {}", r.value)),
     );
     g.extend(
         l.guard_review_paths

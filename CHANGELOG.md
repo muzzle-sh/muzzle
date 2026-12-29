@@ -5,6 +5,51 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-29
+
+### Added
+
+- `muzzle dash`: one terminal that watches every live session, answers their prompts, and starts,
+  stops, renames and attaches to them. `muzzle run --detach` starts a session in the background
+  and `muzzle attach <name>` (or Enter in the dash) attaches to it, with its scrollback.
+  Sessions are grouped into Needs attention, Working, Idle and Ended, and the dash says why a
+  session needs attention and what clears it. Space opens a session's details: its directory,
+  its description, and its recent denials grouped by host.
+- Toolchains need no preset: muzzle opens, read-only, the install roots behind your `PATH` (with
+  credential files carved out) and gives Go, Maven, Gradle, Cargo, pnpm, Bun and Deno caches a
+  per-session location. `muzzle doctor` lists what was opened.
+- Linked git worktrees: one agent per worktree can commit, push and open pull requests.
+- The `registries` preset also allows the read-only toolchain download hosts: `vuln.go.dev`,
+  `dl.google.com` and GitHub release assets.
+- Docker: a session gets a staged `DOCKER_CONFIG` with your settings and contexts but no
+  credentials, so the CLI and its plugins work without reading `config.json`.
+
+### Changed
+
+- A push that changes CI definitions (`.github/workflows`, and paths in `[gating] ci_paths`)
+  asks first; unattended, it's denied with a clear reason. A new branch whose protected base
+  isn't fetched is refused with a `git fetch` hint.
+- Your own pushes and merges of the session's own pull requests don't ask; gists are refused.
+- Denials sent to an agent are JSON when it asks for JSON (GitHub API clients always get JSON),
+  and timeouts say how long muzzle waited.
+
+### Fixed
+
+- Plain JVM clients reach the proxy, and the JVM uses the session's temp dir on Linux too;
+  packaged Linux JDKs can read `/etc/java`.
+- Parallel sessions starting together share one CA instead of racing to create it.
+- A session never runs unguarded: muzzle raises the open-file limit at start and refuses to start
+  when the git guard can't.
+- macOS: fewer false denials. The per-user temp folder works for new files (what was there
+  before the session stays sealed), and `sysctl` interface queries, `setpriority` on the
+  agent's own processes and `/Library/Ruby` are allowed.
+- pnpm keeps its store per session without npm's config warning.
+
+### Security
+
+- `~/.docker/contexts/tls` and `~/.docker/.token_seed` are sealed, even when `~/.docker/bin` is
+  on your `PATH`.
+
 ## [0.1.6] - 2026-12-20
 
 ### Added
@@ -180,6 +225,7 @@ agents, so the old CA key and audit logs stay out of reach until you delete them
 - `airlock init`, `secret`, `trust`, `policy`, `sessions`, `replay`, `verify`, `export`,
   `guard review`, `doctor`, `completions`, `version`.
 
+[0.2.0]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.2.0
 [0.1.3]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.3
 [0.1.2]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.2
 [0.1.1]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.1

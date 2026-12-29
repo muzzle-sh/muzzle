@@ -12,6 +12,7 @@ use bytes::Bytes;
 use egress::auth::ProxyToken;
 use egress::ca::Ca;
 use egress::dns::{DnsConfig, Lookup};
+use egress::observe::{Ended, Flow, MAX_RUN, ResponseObserver};
 use egress::proxy::{Dialer, Listen, Proxy, ProxyConfig, ProxyHooks, Scrubber};
 use egress::upstream::Upstream;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -197,6 +198,31 @@ async fn handle(
             }
         }
     }
+    if path == "/gzip" || path == "/big" || path == "/partial" {
+        let resp = http::Response::builder().status(200);
+        let resp = if path == "/gzip" {
+            resp.header("content-encoding", "gzip")
+        } else {
+            resp
+        };
+        let Ok(mut s) = respond.send_response(resp.body(()).unwrap(), false) else {
+            return;
+        };
+        match path.as_str() {
+            "/gzip" => {
+                let _ = s.send_data(Bytes::from(gzip(&h2_plain())), true);
+            }
+            "/big" => {
+                let _ = s.send_data(Bytes::from(big()), true);
+            }
+            _ => {
+                let _ = s.send_data(Bytes::from_static(b"abc"), false);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                s.send_reset(h2::Reason::INTERNAL_ERROR);
+            }
+        }
+        return;
+    }
     if path == "/secret" {
         let b = Bytes::from_static(b"value=SECRET-UPSTREAM-TOKEN;");
         let resp = http::Response::builder()
@@ -253,6 +279,8 @@ struct Hooks {
     /// Requests to `/slow` wait here until released.
     slow: (Mutex<bool>, Condvar),
     scrub: bool,
+    /// Offer a response observer with each request decision (EGR-RESP).
+    observe: Mutex<Option<ObsCfg>>,
 }
 
 impl ProxyHooks for Hooks {
@@ -284,6 +312,20 @@ impl ProxyHooks for Hooks {
             };
         }
         Verdict::Allow(None)
+    }
+    fn request_observed(
+        &self,
+        req: &mut Request,
+        t: Transport,
+    ) -> (Verdict, Option<Box<dyn ResponseObserver>>) {
+        let v = self.request(req, t);
+        let o = self
+            .observe
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|cfg| Box::new(TestObs { cfg, bodies: 0 }) as Box<dyn ResponseObserver>);
+        (v, o)
     }
     fn scrubber(&self, _: &str) -> Option<Scrubber> {
         if !self.scrub {
@@ -927,4 +969,289 @@ fn tls_006_upstream_push_disabled() {
         assert_eq!(st, 200);
     });
     assert_eq!(*up.push_refused.lock().unwrap(), Some(true));
+}
+
+// @spec EGR-DST-008, EGR-H2-011
+#[test]
+fn dst_008_held_h2_stream_reconnects_once_when_upstream_died() {
+    let e = start(false);
+    let up = e.upstream(&[b"h2"]);
+    rt().block_on(async {
+        let (send, _) = e.h2().await;
+        // /slow waits for a decision; meanwhile the upstream connection dies.
+        let mut s1 = send.clone();
+        let held = tokio::spawn(async move { fetch(&mut s1, get("/slow")).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut s2 = send.clone();
+        let _ = fetch(&mut s2, get("/die")).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        e.hooks.release_slow();
+        let (st, _, _, _) = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .expect("answered")
+            .unwrap()
+            .unwrap();
+        assert_eq!(st, 200);
+    });
+    // A second upstream connection carried /slow, which was sent once.
+    assert_eq!(up.accepts.load(Ordering::SeqCst), 2);
+    let paths: Vec<String> = up
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.path.clone())
+        .collect();
+    assert_eq!(
+        paths.iter().filter(|p| *p == "/slow").count(),
+        1,
+        "{paths:?}"
+    );
+}
+
+// @spec EGR-DST-008
+#[test]
+fn dst_008_held_h2_stream_502_when_reconnect_fails() {
+    let e = start(false);
+    let up = e.upstream(&[b"h2"]);
+    rt().block_on(async {
+        let (send, _) = e.h2().await;
+        let mut s1 = send.clone();
+        let held = tokio::spawn(async move { fetch(&mut s1, get("/slow")).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut s2 = send.clone();
+        let _ = fetch(&mut s2, get("/die")).await;
+        e.dial.map.lock().unwrap().clear();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        e.hooks.release_slow();
+        let (st, h, _, _) = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .expect("answered")
+            .unwrap()
+            .unwrap();
+        assert_eq!(st, 502);
+        assert_eq!(h["x-muzzle-denied"], "upstream_closed");
+    });
+    assert_eq!(up.accepts.load(Ordering::SeqCst), 1);
+    assert!(!up.reqs.lock().unwrap().iter().any(|r| r.path == "/slow"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Response observers (EGR-RESP) over HTTP/2
+
+fn h2_plain() -> Vec<u8> {
+    (0..20_000u32)
+        .flat_map(|i| format!("row {i}\n").into_bytes())
+        .collect()
+}
+
+fn big() -> Vec<u8> {
+    (0..300_000u32).map(|i| (i % 13) as u8).collect()
+}
+
+fn gzip(b: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(b).unwrap();
+    e.finish().unwrap()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Call {
+    Head(u16),
+    Body(Vec<u8>),
+    End(Ended),
+}
+
+#[derive(Clone, Default)]
+struct ObsCfg {
+    log: Arc<Mutex<Vec<Call>>>,
+    done_after: Option<usize>,
+}
+
+impl ObsCfg {
+    fn calls(&self) -> Vec<Call> {
+        self.log.lock().unwrap().clone()
+    }
+    fn runs(&self) -> Vec<Vec<u8>> {
+        self.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Body(b) => Some(b),
+                _ => None,
+            })
+            .collect()
+    }
+    fn ends(&self) -> Vec<Ended> {
+        self.calls()
+            .iter()
+            .filter_map(|c| match c {
+                Call::End(e) => Some(*e),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+struct TestObs {
+    cfg: ObsCfg,
+    bodies: usize,
+}
+
+impl ResponseObserver for TestObs {
+    fn limit(&self) -> usize {
+        1 << 22
+    }
+    fn head(&mut self, status: u16, _: &[(String, Vec<u8>)]) -> Flow {
+        self.cfg.log.lock().unwrap().push(Call::Head(status));
+        Flow::More
+    }
+    fn body(&mut self, decoded: &[u8]) -> Flow {
+        self.bodies += 1;
+        self.cfg
+            .log
+            .lock()
+            .unwrap()
+            .push(Call::Body(decoded.to_vec()));
+        if self.cfg.done_after.is_some_and(|n| self.bodies >= n) {
+            Flow::Done
+        } else {
+            Flow::More
+        }
+    }
+    fn end(&mut self, how: Ended) {
+        self.cfg.log.lock().unwrap().push(Call::End(how));
+    }
+}
+
+fn observe(e: &Env, cfg: &ObsCfg) {
+    *e.hooks.observe.lock().unwrap() = Some(cfg.clone());
+}
+
+// @spec EGR-RESP-001, EGR-RESP-002
+#[test]
+fn resp_001_h2_body_passed_and_completed() {
+    let e = start(false);
+    let _up = e.upstream(&[b"h2"]);
+    let cfg = ObsCfg::default();
+    observe(&e, &cfg);
+    rt().block_on(async {
+        let (mut send, _) = e.h2().await;
+        let (st, _, body, _) = fetch(&mut send, get("/")).await.unwrap();
+        assert_eq!((st, body.as_slice()), (200, b"ok".as_slice()));
+    });
+    assert_eq!(
+        cfg.calls(),
+        [
+            Call::Head(200),
+            Call::Body(b"ok".to_vec()),
+            Call::End(Ended::Complete)
+        ]
+    );
+}
+
+// @spec EGR-RESP-001
+#[test]
+fn resp_001_h2_gzip_decoded_for_the_observer_only() {
+    let e = start(false);
+    let _up = e.upstream(&[b"h2"]);
+    let cfg = ObsCfg::default();
+    observe(&e, &cfg);
+    rt().block_on(async {
+        let (mut send, _) = e.h2().await;
+        let (st, h, body, _) = fetch(&mut send, get("/gzip")).await.unwrap();
+        assert_eq!(st, 200);
+        assert_eq!(h["content-encoding"], "gzip");
+        assert_eq!(body, gzip(&h2_plain()), "forwarded as sent");
+    });
+    assert_eq!(cfg.runs().concat(), h2_plain());
+    assert_eq!(cfg.ends(), [Ended::Complete]);
+}
+
+// @spec EGR-RESP-002
+#[test]
+fn resp_002_h2_reset_mid_body_is_cut_off() {
+    let e = start(false);
+    let _up = e.upstream(&[b"h2"]);
+    let cfg = ObsCfg::default();
+    observe(&e, &cfg);
+    rt().block_on(async {
+        let (mut send, _) = e.h2().await;
+        assert!(fetch(&mut send, get("/partial")).await.is_err());
+    });
+    let t0 = Instant::now();
+    while cfg.ends().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(cfg.runs().concat(), b"abc");
+    assert_eq!(cfg.ends(), [Ended::CutOff]);
+}
+
+// @spec EGR-RESP-004
+#[test]
+fn resp_004_h2_runs_bounded_and_done_stops() {
+    let e = start(false);
+    let _up = e.upstream(&[b"h2"]);
+    let cfg = ObsCfg::default();
+    observe(&e, &cfg);
+    rt().block_on(async {
+        let (mut send, _) = e.h2().await;
+        let (_, _, body, _) = fetch(&mut send, get("/big")).await.unwrap();
+        assert_eq!(body, big());
+    });
+    assert!(
+        cfg.runs()
+            .iter()
+            .all(|r| !r.is_empty() && r.len() <= MAX_RUN)
+    );
+    assert_eq!(cfg.runs().concat(), big());
+    // Done after the first run: nothing more, the response still whole.
+    let cfg = ObsCfg {
+        done_after: Some(1),
+        ..ObsCfg::default()
+    };
+    observe(&e, &cfg);
+    rt().block_on(async {
+        let (mut send, _) = e.h2().await;
+        let (_, _, body, _) = fetch(&mut send, get("/big")).await.unwrap();
+        assert_eq!(body, big());
+    });
+    assert_eq!(cfg.runs().len(), 1);
+    assert_eq!(cfg.ends(), []);
+}
+
+// An HTTP/2 denial carries the body an HTTP/1.1 request would get, in the shape its Accept
+// asks for (EGR-REQ-011).
+// @spec EGR-H2-007, EGR-REQ-011
+#[test]
+fn h2_007_denial_body_shapes() {
+    let e = start(false);
+    let _up = e.upstream(&[b"h2"]);
+    rt().block_on(async {
+        let (mut send, _) = e.h2().await;
+        let req = |accept: Option<&str>| {
+            let mut b = http::Request::get(format!("https://{HOST}/deny"));
+            if let Some(a) = accept {
+                b = b.header("accept", a);
+            }
+            b.body(()).unwrap()
+        };
+        let (st, h, body, _) = fetch(&mut send, req(Some("application/vnd.github+json")))
+            .await
+            .unwrap();
+        assert_eq!(st, 403);
+        assert_eq!(h["x-muzzle-denied"], "gate_rule");
+        assert_eq!(h["content-type"], "application/json; charset=utf-8");
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"message": "muzzle: denied", "error": "muzzle: denied"})
+        );
+        for a in [None, Some("*/*")] {
+            let (st, h, body, _) = fetch(&mut send, req(a)).await.unwrap();
+            assert_eq!(st, 403, "{a:?}");
+            assert_eq!(h["x-muzzle-denied"], "gate_rule");
+            assert_eq!(h["content-type"], "text/plain; charset=utf-8", "{a:?}");
+            assert_eq!(body, b"muzzle: denied", "{a:?}");
+        }
+    });
 }

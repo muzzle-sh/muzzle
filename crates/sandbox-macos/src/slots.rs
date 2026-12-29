@@ -54,6 +54,13 @@ impl Claim {
             Claim::Fallback { marker, .. } => marker,
         }
     }
+    /// The fallback's warning, `None` for a slot (MAC-SLOT-004).
+    pub fn warning(&self) -> Option<&str> {
+        match self {
+            Claim::Slot(_) => None,
+            Claim::Fallback { warning, .. } => Some(warning),
+        }
+    }
     /// The slot index, `None` for the fallback.
     pub fn index(&self) -> Option<u32> {
         match self {
@@ -150,18 +157,10 @@ fn slot_port(dir: &Path, k: u32) -> io::Result<u16> {
     Ok(port)
 }
 
-/// Remove everything inside `dir` without following symlinks.
+/// Remove everything inside `dir` without following symlinks, read-only directories included
+/// (MAC-SLOT-007).
 fn empty_dir(dir: &Path) -> io::Result<()> {
-    for e in std::fs::read_dir(dir)? {
-        let e = e?;
-        let p = e.path();
-        if e.file_type()?.is_dir() {
-            std::fs::remove_dir_all(&p)?;
-        } else {
-            std::fs::remove_file(&p)?;
-        }
-    }
-    Ok(())
+    sandbox_core::fsclean::empty_dir(dir)
 }
 
 /// The control file next to every marker: no profile grants it, so a sandbox that may read it
@@ -194,7 +193,7 @@ fn make_marker(dir: &Path, nonce: &str) -> io::Result<PathBuf> {
 
 /// Claim the lowest-numbered slot whose lock can be taken and whose port `can_bind` accepts.
 /// `install_nonce` is a per-install random value persisted by the caller.
-// @spec MAC-SLOT-001, MAC-SLOT-002, MAC-SLOT-003, MAC-SLOT-004
+// @spec MAC-SLOT-001, MAC-SLOT-002, MAC-SLOT-003, MAC-SLOT-004, MAC-SLOT-007
 pub fn claim(
     state_dir: &Path,
     _uid: u32,
@@ -214,7 +213,10 @@ pub fn claim(
         }
         let tmp_dir = dir.join(k.to_string()).join("tmp");
         mkdir_private(&tmp_dir)?;
-        empty_dir(&tmp_dir)?;
+        // A slot whose temp dir can't be emptied is skipped, not fatal (MAC-SLOT-007).
+        if empty_dir(&tmp_dir).is_err() {
+            continue;
+        }
         let marker = make_marker(&dir.join(k.to_string()), install_nonce)?;
         return Ok(Claim::Slot(Slot {
             index: k,

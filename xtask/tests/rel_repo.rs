@@ -1139,6 +1139,8 @@ fn repo_009_recipes() {
         s,
         &[
             "git worktree add",
+            "any session on the repository runs",
+            "muzzle guard review",
             "alias claude-safe=",
             "--trust-policy",
             "runs-on:",
@@ -1890,4 +1892,64 @@ fn compat_010_nightly_shares_trusted_ca() {
     );
     // Exported only once the CA is trusted: a failed trust leaves scenarios on their own CAs.
     assert!(step.find("add-trusted-cert").unwrap() < step.find("$GITHUB_ENV").unwrap());
+}
+
+// The live Java scenarios: the Maven wrapper pinned to 3.9.11 and to the newest Maven 3, each
+// under both presets, and a plain JVM using both JDK clients without proxy credentials.
+// @spec REL-COMPAT-011, REL-COMPAT-012
+#[test]
+fn compat_011_012_live_java_scenarios() {
+    let all = scenarios();
+    let list = all["scenario"].as_array().unwrap();
+    let get = |n: &str| {
+        list.iter()
+            .find(|s| s["name"].as_str() == Some(n))
+            .unwrap_or_else(|| panic!("missing scenario {n:?}"))
+    };
+    for (v, cmdv) in [("Maven 3.9.11", "3.9.11"), ("the newest Maven 3", "newest")] {
+        for preset in ["registries", "java"] {
+            let s = get(&format!("java: ./mvnw package with {v}, {preset} preset"));
+            assert_eq!(s["modes"].as_array().unwrap(), &[toml::Value::from("live")]);
+            assert!(
+                s["policy"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("extends = [\"{preset}\"]")),
+                "{s:?}"
+            );
+            assert_eq!(
+                s["command"].as_str(),
+                Some(format!("sh {{repo}}/compat/maven-wrapper.sh {cmdv}").as_str())
+            );
+        }
+    }
+    let script = read("compat/maven-wrapper.sh");
+    let deps = script.matches("<dependency>").count();
+    assert!(deps >= 2, "the wrapper's project has dependencies: {deps}");
+    let s = get(
+        "java: plain HttpURLConnection and HttpClient without proxy credentials, registries preset",
+    );
+    assert_eq!(s["modes"].as_array().unwrap(), &[toml::Value::from("live")]);
+    assert!(
+        s["policy"]
+            .as_str()
+            .unwrap()
+            .contains("extends = [\"registries\"]")
+    );
+    assert_eq!(
+        s["command"].as_str(),
+        Some("java {repo}/compat/PlainJava.java")
+    );
+    let j = read("compat/PlainJava.java");
+    for needle in [
+        "HttpURLConnection",
+        "HttpClient.newBuilder()",
+        "System.exit(a == 200 && b == 200 ? 0 : 1)",
+    ] {
+        assert!(j.contains(needle), "{needle}");
+    }
+    assert!(
+        !j.contains("Authenticator") && !j.contains("proxyUser"),
+        "no proxy credentials of its own"
+    );
 }

@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
@@ -74,6 +73,8 @@ pub struct NotifyConfig {
     pub proxy_port: u16,
     pub loopback_ports: Vec<u16>,
     pub unix_sockets: Vec<PathBuf>,
+    /// Never connectable (DASH-SEC-001).
+    pub deny_connect: Vec<PathBuf>,
     pub write_grants: Vec<PathBuf>,
     /// Rule provenance (see `SandboxSpec::provenance`).
     pub provenance: std::collections::BTreeMap<String, String>,
@@ -360,7 +361,6 @@ fn resolve_once(tgid: Pid, path: &[u8], extra_flags: u64) -> Result<(OwnedFd, Pa
 struct Shared {
     cfg: NotifyConfig,
     agent: Pid,
-    start: Instant,
     degraded: AtomicBool,
     denying: AtomicBool,
     stop: AtomicBool,
@@ -388,7 +388,7 @@ impl Shared {
             d.insert("reason".into(), Value::String(r.into()));
         }
         a(Event {
-            ev_ns: self.start.elapsed().as_nanos() as u64,
+            ev_ns: sandbox_core::audit::time::now_ns(),
             ty: EventType::NetConnect,
             data: d,
         });
@@ -464,7 +464,6 @@ impl Supervisor {
         let shared = Arc::new(Shared {
             cfg,
             agent,
-            start: Instant::now(),
             degraded: AtomicBool::new(false),
             denying: AtomicBool::new(false),
             stop: AtomicBool::new(false),
@@ -870,7 +869,18 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
                 }
             };
             let cdest = canon.display().to_string();
-            let rule = if sh.cfg.unix_sockets.contains(&canon) {
+            // @spec DASH-SEC-001
+            let rule = if sh.cfg.deny_connect.iter().any(|d| canon.starts_with(d)) {
+                reply(lfd, n.id, libc::EACCES, 0);
+                sh.audit(
+                    call.tgid,
+                    cdest,
+                    "deny: unix_socket_not_granted",
+                    None,
+                    Some("unix_socket_not_granted"),
+                );
+                return;
+            } else if sh.cfg.unix_sockets.contains(&canon) {
                 sh.rule(
                     format!("unix_sockets:{}", canon.display()),
                     format!("network.unix_sockets {}", canon.display()),

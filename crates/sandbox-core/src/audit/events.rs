@@ -153,6 +153,8 @@ pub enum AbortReason {
     KernelUnsupported,
     IntegrityCheckFailed,
     SinkOpenFailed,
+    /// The project guard couldn't start (GATE-GRD-025).
+    GuardUnavailable,
     /// The developer cancelled before the agent started (CLI-RUN-007).
     UserCancelled,
 }
@@ -165,6 +167,7 @@ impl AbortReason {
             AbortReason::KernelUnsupported => "kernel_unsupported",
             AbortReason::IntegrityCheckFailed => "integrity_check_failed",
             AbortReason::SinkOpenFailed => "sink_open_failed",
+            AbortReason::GuardUnavailable => "guard_unavailable",
             AbortReason::UserCancelled => "user_cancelled",
         }
     }

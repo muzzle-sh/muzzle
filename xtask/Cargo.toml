@@ -19,6 +19,8 @@ base64 = "0.22"
 hex = "0.4"
 # The journey driver (REL-JOUR-003): ptys and user switching.
 libc = "0.2"
+# The journey `scrollback` step: what a terminal keeps (DASH-ATT-021).
+vt100 = "0.18"
 
 [dev-dependencies]
 tempfile = "3"

@@ -2,7 +2,7 @@
 //! validation and `policy_hash` (POL-MERGE).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
@@ -66,9 +66,15 @@ pub struct ResolvedPolicy {
     pub credentials: Vec<Rule<CredentialEntry>>,
     pub gates: Vec<Rule<GateEntry>>,
     pub prompt_timeout: Option<u32>,
+    /// `[dash] prompt_timeout` (DASH-PR-006).
+    pub dash_prompt_timeout: Option<u32>,
+    /// `[dash] detach_key` (DASH-ATT-013).
+    pub dash_detach_key: Option<String>,
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
     pub push_repos: Vec<Rule<String>>,
+    /// `[gating] ci_paths`, a union across layers (POL-MERGE-009).
+    pub ci_paths: Vec<Rule<String>>,
     pub guard_review_paths: Vec<Rule<String>>,
     pub env_pass: Vec<Rule<String>>,
     pub warnings: WarningsSection,
@@ -81,6 +87,8 @@ pub struct ResolvedPolicy {
     pub presets: Vec<String>,
     pub provider_ids: Vec<String>,
     pub policy_hash: [u8; 32],
+    /// The SHA-256 of the project file that was reviewed and parsed; `None` without one.
+    pub project_sha256: Option<[u8; 32]>,
 }
 
 /// Resolves policy from an ordered provider list (POL-PROV-001).
@@ -289,6 +297,7 @@ pub fn merge_layers(
     let mut git_hosts: Vec<Rule<DomainPattern>> = vec![];
     let mut protected_refs: Vec<Rule<String>> = vec![];
     let mut push_repos: Vec<Rule<String>> = vec![];
+    let mut ci_paths: Vec<Rule<String>> = vec![];
     let mut review: Vec<Rule<String>> = vec![];
     let mut env_pass: Vec<Rule<String>> = vec![];
     let mut warnings = WarningsSection::default();
@@ -297,6 +306,8 @@ pub fn merge_layers(
     let mut audit = AuditSection::default();
     let mut posix_shm = false;
     let mut new_ptys = false;
+    let mut dash_prompt_timeout = None;
+    let mut dash_detach_key = None;
     let mut provider_ids: Vec<String> = vec![];
 
     fn union<T: Clone, K: PartialEq>(
@@ -363,6 +374,8 @@ pub fn merge_layers(
         union(&mut git_hosts, &l.gating.git_hosts, |v| v.clone());
         union(&mut protected_refs, &l.gating.protected_refs, |v| v.clone());
         union(&mut push_repos, &l.gating.push_repos, |v| v.clone());
+        // @spec POL-MERGE-009
+        union(&mut ci_paths, &l.gating.ci_paths, |v| v.clone());
         union(&mut review, &l.guard_review_paths, |v| v.clone());
         union(&mut env_pass, &l.env_pass, |v| v.clone());
         if let Some(w) = &l.warnings {
@@ -383,11 +396,51 @@ pub fn merge_layers(
         posix_shm |= l.ipc_posix_shm == Some(true);
         if k == LayerKind::User {
             new_ptys |= l.terminal_new_ptys == Some(true);
+            if let Some(t) = &l.dash_prompt_timeout {
+                dash_prompt_timeout = Some(t.value);
+            }
+            if let Some(k) = &l.dash_detach_key {
+                dash_detach_key = Some(k.clone());
+            }
         }
     }
 
-    // POL-MERGE-006: no denies inside {project}.
+    // POL-ROOT-006: a linked worktree's common dir that can't be granted.
+    let commons: Vec<PathBuf> = grants
+        .iter()
+        .filter(|(w, g)| *w && g.prov.source == super::builtin::LINKED_WORKTREE)
+        .map(|(_, g)| g.path.clone())
+        .collect();
+    for c in &commons {
+        if let Some(reason) = ungrantable(c, &fs, ctx, ci, &cache) {
+            return Err(PolicyError {
+                spec: "POL-ROOT-006",
+                file: None,
+                line: None,
+                col: None,
+                message: format!(
+                    "this linked worktree's repository git dir {} {reason}; muzzle can't let the agent write there. Run the agent in a checkout of a repository kept elsewhere",
+                    c.display()
+                ),
+            });
+        }
+    }
+    // POL-MERGE-006: no denies inside {project} or a granted common dir.
     for d in fs.deny.iter().chain(&fs.deny_write) {
+        if let Some(c) = commons
+            .iter()
+            .find(|c| is_within(&d.path, c, ci) || is_within(&d.literal, c, ci))
+        {
+            return Err(at(
+                "POL-MERGE-006",
+                &d.prov,
+                format!(
+                    "deny entries may not lie inside the repository's git dir {} that this linked worktree writes to ({})",
+                    c.display(),
+                    d.path.display()
+                ),
+            ));
+        }
         if is_within(&d.path, &project, ci) || is_within(&d.literal, &project, ci) {
             return Err(at(
                 "POL-MERGE-006",
@@ -493,9 +546,12 @@ pub fn merge_layers(
         credentials: creds.into_iter().map(|(_, r)| r).collect(),
         gates: gates.into_iter().map(|(_, r)| r).collect(),
         prompt_timeout,
+        dash_prompt_timeout,
+        dash_detach_key,
         git_hosts,
         protected_refs,
         push_repos,
+        ci_paths,
         guard_review_paths: review,
         env_pass,
         warnings,
@@ -506,6 +562,10 @@ pub fn merge_layers(
         presets,
         provider_ids,
         policy_hash: [0; 32],
+        project_sha256: all
+            .iter()
+            .find(|l| kind(l) == LayerKind::Project)
+            .and_then(|l| l.sha256),
     };
     r.policy_hash = policy_hash(&r);
     Ok(r)
@@ -604,12 +664,18 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     }
     h.tag("prompt_timeout");
     h.opt(r.prompt_timeout.map(u64::from));
+    // Only when set, so every policy hash without it is unchanged.
+    if let Some(t) = r.dash_prompt_timeout {
+        h.tag("dash_prompt_timeout");
+        h.n(u64::from(t));
+    }
     h.doms("git_hosts", r.git_hosts.iter().map(|x| &x.value));
     h.strs(
         "protected_refs",
         r.protected_refs.iter().map(|x| x.value.as_str()),
     );
     h.strs("push_repos", r.push_repos.iter().map(|x| x.value.as_str()));
+    h.strs("ci_paths", r.ci_paths.iter().map(|x| x.value.as_str()));
     h.strs(
         "review_paths",
         r.guard_review_paths.iter().map(|x| x.value.as_str()),
@@ -633,4 +699,67 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     h.n(r.new_ptys as u64);
     h.strs("presets", r.presets.iter().map(String::as_str));
     h.0.finalize().into()
+}
+
+/// Why a linked worktree's common dir can't be granted (POL-ROOT-006), if it can't.
+// @spec POL-ROOT-006
+fn ungrantable(
+    c: &Path,
+    fs: &ResolvedFs,
+    ctx: &LoadContext,
+    ci: bool,
+    cache: &std::cell::RefCell<CanonCache>,
+) -> Option<String> {
+    let related = |a: &Path, b: &Path| is_within(a, b, ci) || is_within(b, a, ci);
+    let home = cache.borrow_mut().canonicalize(&ctx.locations.home);
+    if is_within(&home, c, ci) {
+        return Some(format!(
+            "is the home directory {} or an ancestor of it",
+            home.display()
+        ));
+    }
+    let l = &ctx.locations;
+    let mut own: Vec<PathBuf> = vec![
+        l.config_dir.clone(),
+        l.state_dir.clone(),
+        l.cache_dir.clone(),
+    ];
+    own.extend(l.legacy_dirs());
+    for d in &own {
+        let d = cache.borrow_mut().canonicalize(d);
+        if related(c, &d) {
+            return Some(format!(
+                "is, lies inside or contains muzzle's own directory {}",
+                d.display()
+            ));
+        }
+    }
+    let base = |r: &&PathRule| r.prov.source == "builtin:base";
+    let own_c: Vec<PathBuf> = own
+        .iter()
+        .map(|d| cache.borrow_mut().canonicalize(d))
+        .collect();
+    for d in fs.deny.iter().filter(base) {
+        if own_c.contains(&d.path) {
+            continue;
+        }
+        if related(c, &d.path) || related(c, &d.literal) {
+            return Some(format!(
+                "is, lies inside or contains the protected path {}",
+                d.literal.display()
+            ));
+        }
+    }
+    for d in fs.deny_write.iter().filter(base) {
+        if own_c.contains(&d.path) {
+            continue;
+        }
+        if related(c, &d.path) || related(c, &d.literal) {
+            return Some(format!(
+                "is, lies inside or contains the persistence path {}",
+                d.literal.display()
+            ));
+        }
+    }
+    None
 }

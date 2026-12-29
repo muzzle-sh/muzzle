@@ -159,7 +159,7 @@ pub enum Explain {
 /// The built-in gates, in plain words; ids not listed are counted.
 fn gate_words(id: &str) -> Option<&'static str> {
     Some(match id {
-        "git-push-protected" => "push to main or other protected branches",
+        "github-rest-merge" => "merge a pull request through the REST API",
         "git-push-force" => "force-push",
         "git-push-protected-rewrite" => "rewriting or deleting main or other protected branches",
         "git-push-delete" => "delete remote branches",
@@ -180,11 +180,11 @@ fn gate_words(id: &str) -> Option<&'static str> {
 
 /// The summary's order: the actions a developer most often hits first.
 const GATE_ORDER: &[&str] = &[
-    "push to main or other protected branches",
     "force-push",
     "delete remote branches",
     "push or write to repos that aren't this project's",
     "change things on GitHub (PRs, issues, deletes)",
+    "merge a pull request through the REST API",
     "publish packages",
     "create repos or change repo settings",
     "change GitHub access or Actions secrets",
@@ -652,6 +652,7 @@ fn rfc3339(t: std::time::SystemTime) -> String {
 }
 
 // @spec CLI-SES-001
+// @spec DASH-NAME-005
 pub fn sessions(sessions_dir: &Path, limit: Option<usize>, json: bool) -> Outcome {
     let index = match sandbox_core::audit::store::read_index(sessions_dir) {
         Ok(i) => i,
@@ -675,6 +676,7 @@ pub fn sessions(sessions_dir: &Path, limit: Option<usize>, json: bool) -> Outcom
             let exit = end.as_ref().and_then(|e| e["exit_code"].as_i64());
             json!({
                 "session_id": e.session_id,
+                "name": e.name,
                 "start": rfc3339(e.start),
                 "project": project,
                 "command": command,
@@ -697,8 +699,14 @@ pub fn sessions(sessions_dir: &Path, limit: Option<usize>, json: bool) -> Outcom
         let exit = r["exit_code"]
             .as_i64()
             .map_or("-".to_string(), |c| c.to_string());
+        // The session's name, when it has one (DASH-NAME-005).
+        let name = r["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(|n| format!("{n}  "))
+            .unwrap_or_default();
         o.push_str(&format!(
-            "{}  {}  {}  exit {exit}  {}  {}\n",
+            "{}  {}  {}  exit {exit}  {name}{}  {}\n",
             r["session_id"].as_str().unwrap_or(""),
             r["start"].as_str().unwrap_or(""),
             r["status"].as_str().unwrap_or(""),
@@ -1159,6 +1167,19 @@ pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
                             unsupplied.push(c.name.clone());
                         }
                         o.push_str(&format!("  {} ({}){note}\n", c.name, c.source.describe(),));
+                    }
+                    // @spec CLI-DOC-008
+                    let tc = crate::toolchains::Ctx::for_session(l, &root, ctx.platform);
+                    let roots = crate::toolchains::resolve(
+                        &tc,
+                        &ctx.env,
+                        None,
+                        &crate::toolchains::Limits::default(),
+                        std::time::SystemTime::now(),
+                    );
+                    for line in crate::toolchains::doctor_lines(&roots, &l.home) {
+                        o.push_str(&line);
+                        o.push('\n');
                     }
                 }
                 Err(e) => {

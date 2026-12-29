@@ -1,7 +1,8 @@
 //! Routine GitHub GraphQL writes (GATE-GQL-004, GATE-GQL-005): the fields a mutation calls and
 //! the node IDs it names.
 
-use sandbox_core::gate::graphql::{MutationRefs, is_routine, mutation_refs};
+use sandbox_core::gate::graphql::{MutationRefs, is_routine, merges, mutation_refs};
+use sandbox_core::gate::push::{Command, PrHead, PushLedger, RepoId, own_pull_request};
 use sandbox_core::gate::{Facts, GraphqlOp, builtin_rules, matching};
 use sandbox_core::http::{BodyPrefix, Request};
 use sandbox_core::policy::DomainPattern;
@@ -114,8 +115,13 @@ fn gql_004_routine_fields_and_the_rule_exemption() {
         "createPullRequest".into(),
         "addComment".into()
     ]));
+    // Merging is on the list; GATE-GQL-008 narrows it to the session's own pull requests.
+    assert!(is_routine(&["mergePullRequest".into()]));
+    assert!(merges(&["mergePullRequest".into()]));
+    assert!(merges(&["addComment".into(), "mergePullRequest".into()]));
+    assert!(!merges(&["createPullRequest".into(), "addComment".into()]));
     for f in [
-        "mergePullRequest",
+        "enablePullRequestAutoMerge",
         "closePullRequest",
         "deleteIssue",
         "addStar",
@@ -160,4 +166,81 @@ fn gql_004_routine_fields_and_the_rule_exemption() {
     };
     assert_eq!(ids(&routine), ["mine"]);
     assert_eq!(ids(&other), ["github-graphql-mutation", "mine"]);
+}
+
+// @spec GATE-GQL-008
+#[test]
+fn gql_008_merge_only_the_sessions_own_pull_requests() {
+    let app = RepoId {
+        host: "github.com".into(),
+        path: "acme/app".into(),
+    };
+    let remotes = vec![app.clone()];
+    let push_repos = vec!["github.com/acme/tools-*".to_string()];
+    let tip = "b".repeat(40);
+    let mut l = PushLedger::default();
+    l.record(
+        &app,
+        false,
+        &[Command {
+            old: "0".repeat(40),
+            new: tip.clone(),
+            refname: "refs/heads/feat".into(),
+        }],
+        &accepted(&[Command {
+            old: "0".repeat(40),
+            new: tip.clone(),
+            refname: "refs/heads/feat".into(),
+        }]),
+    );
+    let tools = RepoId {
+        host: "github.com".into(),
+        path: "acme/tools-x".into(),
+    };
+    l.record(
+        &tools,
+        false,
+        &[Command {
+            old: "0".repeat(40),
+            new: tip.clone(),
+            refname: "refs/heads/t".into(),
+        }],
+        &accepted(&[Command {
+            old: "0".repeat(40),
+            new: tip.clone(),
+            refname: "refs/heads/t".into(),
+        }]),
+    );
+    let pr = |repo: &str, r: &str, oid: &str| PrHead {
+        head_repo: repo.into(),
+        head_ref: r.into(),
+        head_oid: oid.into(),
+    };
+    let own = |p: &PrHead| own_pull_request(p, &remotes, &push_repos, &l);
+    // The head is what this session last pushed to that branch of a project repository.
+    assert!(own(&pr("acme/app", "feat", &tip)));
+    assert!(
+        own(&pr("Acme/App", "feat", &tip)),
+        "GitHub names are caseless"
+    );
+    assert!(
+        own(&pr("acme/tools-x", "t", &tip)),
+        "a push_repos repository"
+    );
+    // Someone pushed on top, or it's another branch, a fork, or a branch never pushed here.
+    assert!(!own(&pr("acme/app", "feat", &"c".repeat(40))));
+    assert!(!own(&pr("acme/app", "other", &tip)));
+    assert!(!own(&pr("eve/app", "feat", &tip)));
+    assert!(!own(&pr("acme/elsewhere", "feat", &tip)));
+    // No head repository (deleted fork) or a malformed one never counts.
+    assert!(!own(&pr("", "feat", &tip)));
+    assert!(!own(&pr("acme", "feat", &tip)));
+    assert!(!own(&pr("acme/app/x", "feat", &tip)));
+    // headRefName is a branch name, never a full ref.
+    assert!(!own(&pr("acme/app", "refs/heads/feat", &tip)));
+}
+
+/// Every command's ref, as the host reports them all `ok` (GATE-PUSH-014).
+fn accepted(cmds: &[sandbox_core::gate::push::Command]) -> Vec<String> {
+    cmds.iter().map(|c| c.refname.clone()).collect()
 }

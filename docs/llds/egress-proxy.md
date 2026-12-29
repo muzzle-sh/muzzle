@@ -46,9 +46,20 @@ The listener stops accepting at shutdown (PROC-STOP-002).
 
 - A 256-bit random value, generated at startup and registered with the audit scrubber (AUD-SCRUB-003) before any record could contain it. It changes every session. A process from an earlier or crashed session can reach a reused slot port but can't use the proxy (D1).
 - The agent receives it as the userinfo of every proxy URL: `http://muzzle:<token>@127.0.0.1:<port>` (*Agent Environment Contributions*). Clients send it as `Proxy-Authorization: Basic base64("muzzle:<token>")`.
-- **Challenge first.** A `CONNECT` or forward request without `Proxy-Authorization` gets `407 Proxy Authentication Required` with `Proxy-Authenticate: Basic realm="muzzle"`, and the connection is **kept open** so the client can retry on it. git's default `http.proxyAuthMethod=anyauth` sends no credentials until it sees this challenge.
+- **Clients that send no credentials.** Some clients never send the token. A plain JVM ignores the userinfo in its proxy settings; its `HttpURLConnection` answers a `407` only through a JVM-wide `Authenticator` installed by code, and its `HttpClient` (Java 11+) not even through that, only through one set on each client. Measured 2026-12-22 with OpenJDK 21.0.11 on macOS 15.6: both got `407` from an allowed host, and an `Authenticator` loaded as a Java agent fixed only `HttpURLConnection`. So a `CONNECT` or forward request with no credentials (none in `Proxy-Authorization`, none that the Maven rule below accepts) is served when the connection's peer is a process inside this session's sandbox (*Peer attribution*). The answer is decided once per connection and holds for every later request on it. The request records carry `"client":"peer"`. Credentials that are present but wrong are a failure as below, never retried this way.
+- **Challenge first.** A `CONNECT` or forward request with no credentials whose peer isn't attributed to the session gets `407 Proxy Authentication Required` with `Proxy-Authenticate: Basic realm="muzzle"`, and the connection is **kept open** so the client can retry on it. git's default `http.proxyAuthMethod=anyauth` sends no credentials until it sees this challenge. Each challenge is recorded as `net.request` with decision `challenge`, reason `proxy_auth_required`, and the request's destination (`dest`, `host`, `port`, `path` and `query_keys`, as other records have them) when its target parses: one record per challenged connection (git and Maven are challenged once per connection, then retry on it). It isn't a denial, isn't counted as one, and isn't merged by AUD's flood control, which merges only denials. Without this record a client that gives up after the challenge left no trace in the audit log (Maven, below).
+- **Credentials in the wrong header (Maven 3.9.11).** On parallel downloads Maven 3.9.11's HTTP client sends the proxy credentials on `CONNECT` as `Authorization`, not `Proxy-Authorization`, then gives up on the `407`; the build fails on the jars those connections fetch. Seen 2026-12-22 with Maven 3.9.11 (wrapper 3.3.2) and OpenJDK 21.0.11 on macOS 15.6: every failing `CONNECT` carried `Authorization: Basic` for user `muzzle`. Maven 3.9.16 and single-threaded 3.9.11 send `Proxy-Authorization` and work. So on a `CONNECT` with no `Proxy-Authorization`, Basic credentials for user `muzzle` in `Authorization` are taken as the proxy credentials, with everything that implies: a wrong token is a failure, answered, recorded and counted toward the 20-per-second limit like any other, so the second header is no way around it. Any other `Authorization` value is answered as if no credentials had come (the challenge above); it can't match the token anyway. Only `CONNECT`: its headers never reach the origin. On a forward request, `Authorization` belongs to the origin and is never read as proxy credentials. Checked against the real thing 2026-12-22 (macOS 15.6, OpenJDK 21.0.11): `./mvnw package` with Maven 3.9.11 under the `registries` preset downloaded 208 files from Maven Central with no `407`, where it had failed on 8 jars before.
 - A wrong token, a non-Basic scheme or a malformed header gets `407`, and the connection is closed. After 20 failures within one second across the listener, further failing connections are closed without a response for the rest of that second. Every failure is recorded as `net.request` with reason `client_unauthenticated` (coalesced per AUD flood control). The comparison is constant-time.
 - `Proxy-Authorization` is **never forwarded** upstream (*Header hygiene*).
+
+### Peer attribution
+
+Whether a connection's peer is a process inside this session's sandbox, asked only for a request that brings no credentials:
+
+- **Linux:** yes for every connection that passed the published-peer-port check below, because only the session's sandboxed processes can get a port published.
+- **macOS:** the platform layer finds a process holding the client end of the connection (a TCP socket whose local port is the peer port and whose foreign port is the proxy's), asks `sandbox_check` whether that process is in this slot's sandbox, and requires that it started after this session began (MAC). Membership is the kernel's answer, as for session-listened ports.
+- **No answer is no:** a process that exited, a socket nobody holds any more, a lookup error. The request gets the challenge, and the client can still send the token.
+- **Bounded cost:** a lookup that answers no counts as one authentication failure toward the 20-per-second limit (a later request on that connection reuses the answer and isn't counted again), and once the limit is reached, credential-less connections are closed without a lookup. A process outside the sandbox can't make the proxy scan processes faster than that.
 
 ### Published peer port (Linux only)
 
@@ -56,7 +67,7 @@ The connection's peer port must be one the connect supervisor published for an a
 
 The supervisor publishes the port before completing the agent's `connect()`, but the accept path and the publishing thread are different threads. An accepted connection whose peer port isn't yet published waits for up to **100 ms**. If it is still unpublished, the connection is closed and recorded with reason `client_unauthenticated`.
 
-macOS has no equivalent: Seatbelt offers no peer attribution. There the token alone authenticates clients, which is documented in the platform differences.
+macOS has no equivalent: Seatbelt offers no peer attribution at connect time. There a client is authenticated by the token, or by the after-the-fact lookup in *Peer attribution*.
 
 ## HTTP Parsing and Re-serialization
 
@@ -116,7 +127,7 @@ The proxy speaks HTTP/1.1 to clients on the plaintext listener.
 ### Decision pipeline
 
 ```
-authenticate client (token; Linux: published peer port)
+authenticate client (token, or no credentials and the peer attributed to the session; Linux: published peer port)
   ─▶ strict parse ─▶ parse target (host, port) ─▶ normalize host (POL-NET-003 rules)
   ─▶ degraded? ─yes─▶ 503 audit_degraded (AUD-FAIL-003)
   ─▶ target in a form POL bans in every layer? ─yes─▶ 403, no prompt
@@ -141,7 +152,8 @@ authenticate client (token; Linux: published peer port)
 - An IP-literal target must match an IP-literal allow entry exactly. A hostname allow entry never covers an IP-literal request.
 - A target in a form POL bans in every layer, i.e. a link-local, metadata or unspecified IP literal, is denied with `403` (`destination_address_blocked`) without consulting GATE.
 - A loopback target (the name `localhost`, or a loopback IP literal) is the agent's own dev server, not the outside world. It skips the allowlist and GATE's network-access decision, and is allowed only when the port is in `network.loopback_ports` or the platform reports a session process listening on it (LNX-NET-009, MAC-NET-006). The session-listened check runs again after the connect, so a listener that a host process swapped in during the connect is never reached. Anything else on loopback: `403` (`loopback_not_session_listener`), naming the port and `network.loopback_ports`. This is how macOS clients reach the agent's own servers: Seatbelt can't decide per connection, so loopback HTTP is routed through the proxy instead (`NO_PROXY` below).
-- No allow entry and no GATE approval: `403` with header `X-Muzzle-Denied: <reason>`, and a one-line plain-text body naming the host and how to allow it (`muzzle.toml` `network.allow`).
+- No allow entry and no GATE approval: `403` with header `X-Muzzle-Denied: <reason>`, and a one-line body naming the host and how to allow it (`muzzle.toml` `network.allow`).
+- **The shape of a denial body.** Every refusal that carries a body (`403`, `421`, `503`) carries the same one line in one of two shapes. When the request's `Accept` lists a media range whose subtype is `json` or ends in `+json` (case-insensitive, parameters and `q` ignored), or its host is a GitHub API host (`api.github.com`, `uploads.github.com`), the body is `Content-Type: application/json; charset=utf-8` `{"message":"<line>","error":"<line>"}`; otherwise `text/plain; charset=utf-8` and the line. API clients only show a message from the error shape they parse: `gh` reads `message` and only from a JSON body (it showed `HTTP 403: 403 Forbidden (<url>)` and dropped muzzle's text), npm appends `error` (it showed only `403 Forbidden - GET <url>`); observed with gh 2.92.0 and npm 11.11.0. `gh api` sends `Accept: */*`, hence the host rule. The status and `X-Muzzle-Denied` header don't change with the shape. A refused `CONNECT` has no `Accept` and keeps the text body; most clients don't show it anyway. HTTP/2 streams get the same shape (EGR-H2-007). GATE writes the line (GATE § What the agent reads).
 
 ## DNS Resolution and Destination Checks
 
@@ -171,6 +183,14 @@ Addresses that fail are dropped. If none remain, the request gets `403` (`destin
 
 - muzzle connects to the addresses that passed, in resolver order. If an attempt hasn't succeeded within **250 ms**, it starts the next one (RFC 8305 connection-attempt delay, without the asynchronous DNS part). The overall connect timeout is 10 s.
 - muzzle connects to exactly the addresses it checked. Nothing re-resolves the name between check and connect.
+
+### Dead upstreams and held requests
+
+A Mac that sleeps mid-request (or a network that drops) leaves muzzle's upstream connection open on its side while the server has long forgotten it. The client's own keepalive only reaches muzzle over loopback, which stays healthy, so the client waited forever: in the Shortlink run (2026-12-21) a `git push` started before a sleep was still waiting an hour later.
+
+- **TCP keepalive on every upstream socket** muzzle opens (direct, through a corporate proxy, and the `nodes` lookup's): the first probe after 30 s idle, then every 10 s, and the OS drops the connection after 3 unanswered probes (about 60 s; after a wake the server usually answers the first probe with a reset).
+- **A dead upstream reaches the client.** When the upstream connection fails, every request bridged to it that has no response yet gets `502` (`upstream_closed`), and a response already under way is cut (HTTP/1.1: the client connection is closed; HTTP/2: the stream is reset with `INTERNAL_ERROR`). The client sees an error and can retry, instead of waiting.
+- **Requests held for a prompt.** Servers close idle connections (GitHub after about 60 s), so a request approved after a long prompt found its upstream gone and failed with `upstream_closed` (Shortlink run: a `gh pr merge` approved after 29 s). When the upstream connection has closed and no byte of the held request has been sent on it, muzzle connects again once (same checks, § Upstream connect) and sends the request there. If any of it was sent, or the second connection fails, the client gets `502` as before.
 
 ## Corporate Upstream Proxy
 
@@ -209,7 +229,7 @@ For every `CONNECT`, muzzle first reads the client's opening bytes, with a **10 
 
 The SNI check on tunnels stops one allowed name from fronting for another at the TLS layer.
 - A client using Encrypted Client Hello presents an outer SNI for the provider's public name, so ECH to tunneled hosts is refused with `sni_mismatch`. Clients fall back to plain TLS when ECH fails.
-- **Residual:** domain fronting by `Host` header *inside* a tunneled TLS session is invisible to muzzle. This is documented. A host where it matters can be intercepted by adding a gate rule for it.
+- **Residual:** domain fronting by `Host` header *inside* a tunneled TLS session is invisible to muzzle. This is documented. A host where it matters can be intercepted by adding a gate rule for it. It can't carry a real credential: a tunnel only ever sees the agent's placeholders, so fronting reaches only what the front serves anonymously. That is why a host is allowed by default only when anonymous requests to it, and to the sites behind the same front, can't store data (CLI LLD § The `registries` preset, *What may be allowed by default*).
 
 ## TLS Interception
 
@@ -253,6 +273,7 @@ The SNI check on tunnels stops one allowed name from fronting for another at the
 - **One CA per user, persistent.** `muzzle trust install` adds a stable certificate to the macOS Keychain, and a per-session CA can't be trusted that way.
   - It is an ECDSA P-256 root with `CA:TRUE, pathlen:0`, `keyUsage keyCertSign, cRLSign`, a subject key identifier, and 10-year validity. It is generated on first use.
   - Subject: `CN=muzzle local interception CA (<username>@<hostname>)`.
+- **One CA, even when sessions start together.** Parallel agents on a fresh machine start at the same moment. Checking for the CA and generating it happen under an exclusive `flock` on `<state dir>/ca/ca.lock`, so the second session loads the first one's CA instead of writing its own over it; otherwise the first session would sign with a CA the trust files no longer hold, and its agent's TLS would fail.
 - **Private key.** Stored at `<state dir>/ca/ca.key`, mode `0600`. The state dir is a protected path (POL-PROT-002) and is integrity-checked (POL-LOC-005), so the agent can never read the key.
 - **Rotation.** `muzzle trust rotate` generates a new CA and rebuilds the trust files. If the old CA was installed in the Keychain, it is removed and the new one installed. Running sessions keep their in-memory CA, and their agents may fail on intercepted hosts once the bundle changes (documented).
 - **Risk.** Once the CA is trusted in the Keychain, anyone holding the key can intercept that user's TLS in *any* application that trusts the login keychain. Protecting the key is therefore critical. `trust install` is opt-in, and its prompt states this risk.
@@ -344,6 +365,17 @@ git prints nothing of a `403` body: a push muzzle refuses shows only `error: RPC
 
 The decision, its audit record (`net.request` deny, `gate.decision`) and the `X-Muzzle-Denied` header are unchanged. Only the response's shape follows git's protocol. Any other denied request, including git's first push request (`info/refs?service=git-receive-pack`), still gets the `403`.
 
+## Response Observers
+
+GATE sometimes needs the host's answer to a request it allowed: a push is recorded only for the refs the host accepted (GATE § Reading the push result). With an allow verdict, `ProxyHooks::request` may return a response observer for that request. EGR then:
+
+- passes it the final response's status and headers once (an interim `1xx` response isn't passed);
+- passes it the body in order as received from upstream, before CRED's scrubber, each run before forwarding the corresponding bytes to the client: de-chunked, and decompressed when `Content-Encoding` is `gzip`, `deflate` or `br`. On a host with no bound credential `Accept-Encoding` isn't rewritten, so EGR decodes for the observer alone and still forwards the bytes as the upstream sent them;
+- decodes incrementally: at most 64 KiB of decoded bytes per call, nothing more held between calls, so a small compressed body can't expand into memory. Each observer declares a decoded limit; past it, EGR reports `cut_off` and stops decoding for it. When the observer says it's done, EGR stops decoding for it. Decoding for an observer never refuses or alters the response: a corrupt or oversized stream only cuts the observer off;
+- tells it once how the response ended: `complete` when the body ended by its framing, or `cut_off` when the body ended early, the upstream connection failed, either side reset the stream, decoding failed, or the client went away. After `cut_off` it passes nothing more.
+
+The observer only reads, on HTTP/1.1 and HTTP/2 alike. It can't change the bytes or refuse the response. A panic in it is caught and counted as `cut_off` for that observer; the response carries on. When a request goes out again on a redialed upstream (EGR-DST-008, EGR-H2-011), only the response to the request as last sent is observed.
+
 ## Git over SSH
 
 For every **exact** hostname in `network.allow` (wildcards excluded), EGR appends `GIT_CONFIG_*` entries:
@@ -379,7 +411,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 
 | Decision | Chosen | Alternatives Considered | Rationale |
 |----------|--------|------------------------|-----------|
-| Client auth | Per-session token in the proxy URL with a `407` challenge, plus published peer port on Linux | Token only; peer port only; unix-socket proxy | Most clients send proxy-URL userinfo, some only after a challenge. Peer-port checks add defense in depth where available. Most clients can't use a unix-socket proxy. |
+| Client auth | Per-session token in the proxy URL with a `407` challenge; a client sending no credentials is served when its peer is attributed to the session; plus published peer port on Linux | Token only; peer port only; unix-socket proxy; a Java agent that answers the `407` | Most clients send proxy-URL userinfo, some only after a challenge, and some (plain JVMs) never. Attribution serves exactly the session's processes, which is what the token stands for. A Java agent would fix only `HttpURLConnection`, not `HttpClient` (measured). Peer-port checks add defense in depth where available. Most clients can't use a unix-socket proxy. |
 | HTTP/2 on intercepted sessions | `h2` end to end, stream to stream, on a per-connection current-thread tokio runtime | HTTP/1.1 only (h2-only clients such as gRPC fail); h2 to the client and HTTP/1.1 upstream (breaks trailers and gRPC); a hand-written HTTP/2 stack | Keeps client and upstream on the same protocol (EGR-TLS-003). The `h2` crate is the fuzzed implementation hyper uses; confining tokio to negotiated h2 connections leaves start-up and the HTTP/1.1 path untouched. |
 | HTTP handling | Strict parse, re-serialize, one request at a time, no cross-client upstream reuse | Forward raw bytes after inspection | Raw forwarding lets framing disagreements smuggle requests past GATE with substituted credentials attached. |
 | macOS listener | Adopt the slot's pre-bound socket | Bind in EGR | No race to rebind the stable slot port. |
@@ -393,6 +425,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 | axios-style `https://` forward | Originate TLS upstream; same pipeline | Reject with `400` | Common in MCP servers. Only the loopback hop is plaintext. |
 | `NO_PROXY` for the agent | Fixed: loopback on Linux, empty on macOS | Inherit the user's | Inherited exclusions only produce kernel-denied direct connects. Empty on macOS lets the proxy reach the agent's own servers, which the static profile can't. |
 | Unknown domains | Delegate to GATE (prompt or deny) before any DNS lookup; private results after a prompt approval are refused | Resolve first, so the prompt can show private addresses; always deny | The brief's break-glass requirement. Resolving a name the policy may refuse is itself an exfiltration channel through DNS labels. |
+| Dead upstream connections | TCP keepalive (30 s idle, 10 s × 3) on upstream sockets; errors passed to the client | HTTP/2 PING; per-request timeouts | Keepalive catches a peer lost to sleep or a network change without guessing how long a legitimate response may take (a long build log, a slow upload). |
 | HTTP/3 / QUIC | Not supported (UDP denied by the kernel) | — | Clients fall back to TCP. |
 
 ## Open Questions & Future Decisions

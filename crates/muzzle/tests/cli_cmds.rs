@@ -369,7 +369,8 @@ fn pol_005_summary() {
         "github",
         "placeholders",
         "~/.ssh",
-        "push to main",
+        "Asks you first: force-push",
+        "refuses create gists, rewriting or deleting main or other protected branches",
         "Unknown hosts:",
     ] {
         assert!(o.output.contains(want), "{want}:\n{}", o.output);
@@ -773,6 +774,36 @@ fn tree(dir: &Path) -> Vec<(PathBuf, u64)> {
     }
     out.sort();
     out
+}
+
+// doctor lists the toolchains a session would open from PATH, with carve-outs, scanning
+// afresh and writing no scan cache.
+// @spec CLI-DOC-008
+#[test]
+fn doc_008_doctor_lists_path_toolchains() {
+    let mut b = pbox(Some(PROJECT));
+    trust(&b);
+    let home = b.ctx.locations.home.clone();
+    std::fs::create_dir_all(home.join(".cargo/bin")).unwrap();
+    std::fs::write(home.join(".cargo/bin/cargo"), "x").unwrap();
+    std::fs::write(home.join(".cargo/credentials.toml"), "x").unwrap();
+    b.ctx.env = env(&[(
+        "PATH",
+        &format!("/usr/bin:{}", home.join(".cargo/bin").display()),
+    )]);
+    let o = cmds::doctor(&b.ctx, &Store::default());
+    assert!(
+        o.output.contains("toolchains opened from PATH: 1\n"),
+        "{}",
+        o.output
+    );
+    assert!(
+        o.output
+            .contains("  ~/.cargo (from ~/.cargo/bin), without ~/.cargo/credentials.toml\n"),
+        "{}",
+        o.output
+    );
+    assert!(!b.ctx.locations.cache_dir.join("path-roots").exists());
 }
 
 // @spec CLI-DOC-001

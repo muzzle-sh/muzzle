@@ -653,8 +653,18 @@ pub fn response_bytes(status: u16, ctype: &str, extra: &[(&str, &str)], body: &[
 }
 
 pub fn response(status: u16, extra: &[(&str, &str)], body: &str) -> Vec<u8> {
+    response_typed(status, "text/plain; charset=utf-8", extra, body)
+}
+
+/// A response muzzle writes itself, with `content_type`.
+pub fn response_typed(
+    status: u16,
+    content_type: &str,
+    extra: &[(&str, &str)],
+    body: &str,
+) -> Vec<u8> {
     let mut s = format!(
-        "HTTP/1.1 {status} {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n",
+        "HTTP/1.1 {status} {}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\n",
         reason_phrase(status),
         body.len()
     );
@@ -664,4 +674,42 @@ pub fn response(status: u16, extra: &[(&str, &str)], body: &str) -> Vec<u8> {
     s.push_str("\r\n");
     s.push_str(body);
     s.into_bytes()
+}
+
+/// Whether a denial body goes out as JSON (EGR-REQ-011): the request's `Accept` lists a
+/// media range whose subtype is `json` or ends in `+json` (any case, parameters ignored), or
+/// the request is for a GitHub API host, whose clients (`gh api`) send `*/*` but read only JSON.
+// @spec EGR-REQ-011
+pub fn wants_json<'a>(accept: impl IntoIterator<Item = &'a [u8]>, host: &str) -> bool {
+    if host.eq_ignore_ascii_case("api.github.com")
+        || host.eq_ignore_ascii_case("uploads.github.com")
+    {
+        return true;
+    }
+    accept.into_iter().any(|v| {
+        String::from_utf8_lossy(v).split(',').any(|range| {
+            let mt = range
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            mt.split_once('/')
+                .is_some_and(|(_, sub)| sub == "json" || sub.ends_with("+json"))
+        })
+    })
+}
+
+/// A denial line in the shape the client reads (EGR-REQ-011): (Content-Type, body).
+// @spec EGR-REQ-011
+pub fn denial_body(line: &str, json: bool) -> (&'static str, String) {
+    if json {
+        let l = line.trim_end_matches(['\r', '\n']);
+        (
+            "application/json; charset=utf-8",
+            serde_json::json!({"message": l, "error": l}).to_string(),
+        )
+    } else {
+        ("text/plain; charset=utf-8", line.to_string())
+    }
 }

@@ -2,6 +2,7 @@
 
 mod fsx;
 pub mod gitcfg;
+mod shared;
 mod watch;
 
 use std::collections::HashMap;
@@ -20,6 +21,7 @@ use sha2::{Digest, Sha256};
 use super::engine::Overlay;
 use super::ui::{self, Key, KeyDecoder};
 use crate::audit::{Event, EventType, events, time};
+use crate::policy::root::{GitLink, git_link};
 use fsx::{Dir, Kind};
 
 /// Whether `key` (git's `section[.subsection].name` form) is dangerous (GATE-GRD-003).
@@ -72,6 +74,8 @@ pub struct GuardSet {
     pub hooks_dir: Option<PathBuf>,
     pub config_files: Vec<PathBuf>,
     pub review_files: Vec<PathBuf>,
+    /// Other checkouts' entries under `<gitdir>/worktrees/` (GATE-GRD-001); not this one's own.
+    pub worktree_entries: Vec<PathBuf>,
 }
 
 /// Lexical normalization (no symlinks followed).
@@ -237,8 +241,13 @@ pub fn resolve_set(project: &Path, review_globs: &[String]) -> GuardSet {
         review_files: review_files(project, review_globs),
         ..GuardSet::default()
     };
-    let Some(gitdir) = find_gitdir(project) else {
-        return set;
+    let (gitdir, own) = match git_link(project) {
+        GitLink::Worktree { common, admin } => (common, admin.file_name().map(OsStr::to_os_string)),
+        GitLink::Dir(_) | GitLink::Other(_) => match find_gitdir(project) {
+            Some(g) => (g, None),
+            None => return set,
+        },
+        GitLink::None | GitLink::Broken { .. } => return set,
     };
     let config = gitdir.join("config");
     let hooks_path = config_values(&config, |k| k == "core.hookspath")
@@ -265,13 +274,23 @@ pub fn resolve_set(project: &Path, review_globs: &[String]) -> GuardSet {
             k == "include.path" || (k.starts_with("includeif.") && k.ends_with(".path"))
         }) {
             let p = config_path(&base, &v);
-            if p.starts_with(project) && !files.contains(&p) {
+            if (p.starts_with(project) || p.starts_with(&gitdir)) && !files.contains(&p) {
                 files.push(p);
             }
         }
         i += 1;
     }
     set.config_files = files;
+    if let Ok(rd) = std::fs::read_dir(gitdir.join("worktrees")) {
+        let mut es: Vec<PathBuf> = rd
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .filter(|e| own.as_deref() != Some(e.file_name().as_os_str()))
+            .map(|e| e.path())
+            .collect();
+        es.sort();
+        set.worktree_entries = es;
+    }
     set.gitdir = Some(gitdir);
     set
 }
@@ -381,6 +400,31 @@ struct St {
     config_q: HashMap<PathBuf, usize>,
     qn: usize,
     noticed: bool,
+    state_dir: PathBuf,
+    session: String,
+    /// The git dir, pinned, when it lies outside the project (a linked worktree's common dir).
+    git_root: Option<(PathBuf, Dir)>,
+    /// The session is a verified linked worktree (POL-ROOT-004): its common dir stays guarded.
+    worktree: bool,
+    /// This checkout's own entry under `<gitdir>/worktrees/`.
+    own_entry: Option<OsString>,
+    /// Membership of the repository's shared baseline (GATE-GRD-020); `None` after a gitdir
+    /// change or when it couldn't be joined.
+    shared: Option<shared::Shared>,
+    /// `<gitdir>/worktrees/`, pinned, and the baseline entries other than this one's own.
+    wt_dir: Option<Dir>,
+    entries: Vec<Entry>,
+    /// Open handles of the present entries, for the watch.
+    entry_dirs: Vec<Dir>,
+}
+
+/// A worktree entry in the baseline (GATE-GRD-022).
+struct Entry {
+    name: OsString,
+    gitdir: Vec<u8>,
+    commondir: Option<Vec<u8>>,
+    /// `HEAD` as last seen.
+    head: Option<Vec<u8>>,
 }
 
 fn now() -> u64 {
@@ -424,22 +468,48 @@ fn open_parent(project: &Dir, project_path: &Path, path: &Path) -> Option<(Dir, 
 }
 
 impl St {
-    /// Resolve and pin the git side; snapshot it, or take an empty baseline.
+    /// The parent directory handle and final name of `path`, inside the project or the
+    /// pinned git dir.
+    fn open_in(&self, path: &Path) -> Option<(Dir, OsString)> {
+        open_parent(&self.project, &self.project_path, path).or_else(|| {
+            let (gp, gd) = self.git_root.as_ref()?;
+            open_parent(gd, gp, path)
+        })
+    }
+
+    /// A manifest path: relative to the project, or `@gitdir/`-prefixed relative to a pinned
+    /// git dir outside it (GATE-GRD-017).
+    fn manifest_rel(&self, path: &Path) -> PathBuf {
+        if let Ok(r) = path.strip_prefix(&self.project_path) {
+            return r.to_path_buf();
+        }
+        if let Some((gp, _)) = &self.git_root
+            && let Ok(r) = path.strip_prefix(gp)
+        {
+            return Path::new("@gitdir").join(r);
+        }
+        path.to_path_buf()
+    }
+
+    /// Resolve and pin the git side, and take its baseline: at start, the repository's shared
+    /// one (GATE-GRD-020); after a gitdir change, an empty one (GATE-GRD-011).
     fn load_git(&mut self, empty: bool) {
         let set = resolve_set(&self.project_path, &[]);
         self.hooks = None;
         self.hook_snap.clear();
         self.configs.clear();
-        // Every snapshot goes into one file, `snapshot`, as records `<name>\t<len>\n<bytes>\n`:
-        // one file creation rather than one per hook and config file (GATE-GRD-004).
-        let mut out: Vec<u8> = Vec::new();
-        let mut record = |name: &str, bytes: &[u8]| {
-            out.extend_from_slice(format!("{name}\t{}\n", bytes.len()).as_bytes());
-            out.extend_from_slice(bytes);
-            out.push(b'\n');
-        };
+        self.wt_dir = None;
+        self.entries.clear();
+        self.entry_dirs.clear();
+        let start = !empty && self.shared.is_none();
+        if start
+            && let Some(g) = &set.gitdir
+            && !g.starts_with(&self.project_path)
+        {
+            self.git_root = Dir::open(g).ok().map(|d| (g.clone(), d));
+        }
         if let Some(h) = &set.hooks_dir
-            && let Some((parent, name)) = open_parent(&self.project, &self.project_path, h)
+            && let Some((parent, name)) = self.open_in(h)
             && let Ok(d) = parent.sub(&name)
         {
             if !empty {
@@ -454,18 +524,14 @@ impl St {
                         _ => None,
                     };
                     if let Some(s) = snap {
-                        let bytes = match &s {
-                            HookSnap::File { bytes, .. } | HookSnap::Link(bytes) => bytes,
-                        };
-                        record(&format!("hooks/{}", n.to_string_lossy()), bytes);
                         self.hook_snap.insert(n, s);
                     }
                 }
             }
             self.hooks = Some((d, h.clone()));
         }
-        for (i, path) in set.config_files.iter().enumerate() {
-            let Some((dir, name)) = open_parent(&self.project, &self.project_path, path) else {
+        for path in &set.config_files {
+            let Some((dir, name)) = self.open_in(path) else {
                 continue;
             };
             let snap = if empty {
@@ -473,7 +539,6 @@ impl St {
             } else {
                 dir.read(&name).ok().flatten().unwrap_or_default()
             };
-            record(&format!("config/{i}"), &snap);
             self.configs.push(Cfg {
                 dir,
                 name,
@@ -482,11 +547,288 @@ impl St {
                 fresh: empty,
             });
         }
+        if let Some(g) = &set.gitdir
+            && !empty
+        {
+            if let Some((p, n)) = self.open_in(&g.join("worktrees")) {
+                self.wt_dir = p.sub(&n).ok();
+            }
+            if start {
+                self.join_baseline(g);
+            }
+        }
+        // The session's own snapshot: one file, records `<name>\t<len>\n<bytes>\n`
+        // (GATE-GRD-004, GATE-GRD-017).
+        let mut out: Vec<u8> = Vec::new();
+        let mut record = |name: &str, bytes: &[u8]| {
+            out.extend_from_slice(format!("{name}\t{}\n", bytes.len()).as_bytes());
+            out.extend_from_slice(bytes);
+            out.push(b'\n');
+        };
+        for (n, snap) in &self.hook_snap {
+            let bytes = match snap {
+                HookSnap::File { bytes, .. } | HookSnap::Link(bytes) => bytes,
+            };
+            record(&format!("hooks/{}", n.to_string_lossy()), bytes);
+        }
+        for (i, c) in self.configs.iter().enumerate() {
+            record(&format!("config/{i}"), &c.snap);
+        }
         let (dev, ino) = fd_id(self.project.fd()).unwrap_or((0, 0));
         let mut proj = format!("{dev}\n{ino}\n").into_bytes();
         proj.extend_from_slice(self.project_path.as_os_str().as_bytes());
         record("project", &proj);
+        if let Some((gp, gd)) = &self.git_root {
+            let (dev, ino) = fd_id(gd.fd()).unwrap_or((0, 0));
+            let mut g = format!("{dev}\n{ino}\n").into_bytes();
+            g.extend_from_slice(gp.as_os_str().as_bytes());
+            record("gitdir", &g);
+        }
         let _ = write_private(&self.gdir.join("snapshot"), &out);
+    }
+
+    /// Join the repository's baseline and take hooks, config and worktree entries inside the
+    /// git dir from it (GATE-GRD-020). Items outside the git dir stay per-session.
+    // @spec GATE-GRD-020, GATE-GRD-022
+    fn join_baseline(&mut self, gitdir: &Path) {
+        use shared::Rec;
+        let Ok(canon) = std::fs::canonicalize(gitdir) else {
+            return;
+        };
+        let rel = |p: &Path| -> Option<Vec<u8>> {
+            p.strip_prefix(gitdir)
+                .ok()
+                .map(|r| r.as_os_str().as_bytes().to_vec())
+        };
+        let rec = |kind: &str, name: Vec<u8>, mode: u32, bytes: Vec<u8>| Rec {
+            kind: kind.into(),
+            name,
+            mode,
+            bytes,
+        };
+        let mut recs: Vec<Rec> = vec![];
+        if let Some((_, hp)) = &self.hooks
+            && let Some(hr) = rel(hp)
+        {
+            recs.push(rec("hooksdir", hr, 0, vec![]));
+            for (n, snap) in &self.hook_snap {
+                let name = rel(&hp.join(n)).unwrap_or_default();
+                recs.push(match snap {
+                    HookSnap::File { bytes, mode } => rec("hook", name, *mode, bytes.clone()),
+                    HookSnap::Link(t) => rec("link", name, 0, t.clone()),
+                });
+            }
+        }
+        for c in &self.configs {
+            if let Some(r) = rel(&c.path) {
+                recs.push(rec("config", r, 0, c.snap.clone()));
+            }
+        }
+        // Every entry, this checkout's own included: other sessions guard it.
+        if let Some(wd) = &self.wt_dir {
+            for n in wd.entries().unwrap_or_default() {
+                let Ok(d) = wd.sub(&n) else { continue };
+                for (kind, f) in [
+                    ("entry-gitdir", "gitdir"),
+                    ("entry-commondir", "commondir"),
+                    ("entry-head", "HEAD"),
+                ] {
+                    if let Ok(Some(b)) = d.read(OsStr::new(f)) {
+                        recs.push(rec(kind, n.as_bytes().to_vec(), 0, b));
+                    }
+                }
+            }
+        }
+        let Ok((sh, bytes)) = shared::Shared::join(&self.state_dir, &canon, &self.session, || {
+            shared::encode(&recs)
+        }) else {
+            return;
+        };
+        self.shared = Some(sh);
+        let base = shared::decode(&bytes);
+        let find = |kind: &str, name: &[u8]| base.iter().find(|r| r.kind == kind && r.name == name);
+        if let Some((_, hp)) = &self.hooks
+            && let Some(hr) = rel(hp)
+            && find("hooksdir", &hr).is_some()
+        {
+            self.hook_snap.clear();
+            for r in &base {
+                let p = Path::new(shared::name_of(r));
+                if p.parent().map(|x| x.as_os_str().as_bytes()) != Some(&hr[..]) {
+                    continue;
+                }
+                let Some(n) = p.file_name() else { continue };
+                let snap = match r.kind.as_str() {
+                    "hook" => HookSnap::File {
+                        bytes: r.bytes.clone(),
+                        mode: r.mode,
+                    },
+                    "link" => HookSnap::Link(r.bytes.clone()),
+                    _ => continue,
+                };
+                self.hook_snap.insert(n.to_os_string(), snap);
+            }
+        }
+        for c in &mut self.configs {
+            if let Some(r) = rel(&c.path)
+                && let Some(b) = find("config", &r)
+            {
+                c.snap = b.bytes.clone();
+            }
+        }
+        let mut names: Vec<&[u8]> = base
+            .iter()
+            .filter(|r| r.kind == "entry-gitdir")
+            .map(|r| &r.name[..])
+            .collect();
+        names.dedup();
+        for n in names {
+            let name = OsStr::from_bytes(n).to_os_string();
+            if self.own_entry.as_ref() == Some(&name) {
+                continue;
+            }
+            let get = |k: &str| find(k, n).map(|r| r.bytes.clone());
+            let Some(gd) = get("entry-gitdir") else {
+                continue;
+            };
+            let cur_head = self
+                .wt_dir
+                .as_ref()
+                .and_then(|w| w.sub(&name).ok())
+                .and_then(|d| d.read(OsStr::new("HEAD")).ok().flatten());
+            self.entries.push(Entry {
+                head: cur_head.or_else(|| get("entry-head")),
+                name,
+                gitdir: gd,
+                commondir: get("entry-commondir"),
+            });
+        }
+    }
+
+    /// Add `shared_gitdir: true` when another session on the baseline is live (GATE-GRD-021).
+    fn emit(&self, mut ev: Event, audit: &dyn GuardHooks) {
+        if self.shared.as_ref().is_some_and(|s| s.others_live()) {
+            ev.data.insert("shared_gitdir".into(), json!(true));
+        }
+        audit.audit(ev);
+    }
+
+    /// Whether the checkout named by an entry's baseline `gitdir` file exists and its `.git`
+    /// file names that entry (GATE-GRD-022, GATE-GRD-023).
+    fn checkout_names(&self, e: &Entry) -> bool {
+        let Some(gd) = self
+            .git_root
+            .as_ref()
+            .map(|(p, _)| p.clone())
+            .or_else(|| std::fs::canonicalize(self.project_path.join(".git")).ok())
+        else {
+            return false;
+        };
+        let entry = gd.join("worktrees").join(&e.name);
+        let line = String::from_utf8_lossy(&e.gitdir);
+        let Some(line) = line.lines().next().map(|l| l.trim_end_matches('\r')) else {
+            return false;
+        };
+        let dotgit = normalize(&entry.join(line));
+        let Ok(md) = std::fs::symlink_metadata(&dotgit) else {
+            return false;
+        };
+        if !md.is_file() || md.len() > 4096 {
+            return false;
+        }
+        let Ok(text) = std::fs::read_to_string(&dotgit) else {
+            return false;
+        };
+        let Some(target) = text
+            .lines()
+            .next()
+            .and_then(|l| l.strip_prefix("gitdir:"))
+            .map(str::trim)
+        else {
+            return false;
+        };
+        let t = normalize(&dotgit.parent().unwrap_or(Path::new("/")).join(target));
+        if t == entry {
+            return true;
+        }
+        t.file_name() == Some(e.name.as_os_str())
+            && t.parent().and_then(|p| std::fs::canonicalize(p).ok())
+                == std::fs::canonicalize(gd.join("worktrees")).ok()
+    }
+
+    /// Restore other checkouts' entries the agent deleted or changed (GATE-GRD-022); leave
+    /// those whose checkout is gone or names another entry (GATE-GRD-023).
+    // @spec GATE-GRD-022, GATE-GRD-023
+    fn scan_entries(&mut self, audit: &dyn GuardHooks) {
+        let Some(wd) = self.wt_dir.take() else {
+            return;
+        };
+        for i in 0..self.entries.len() {
+            let name = self.entries[i].name.clone();
+            let ok = match wd.lstat(&name) {
+                Ok(Some((Kind::Dir, _, _))) => match wd.sub(&name) {
+                    Ok(d) => {
+                        let read = |f: &str| d.read(OsStr::new(f)).ok().flatten();
+                        let e = &mut self.entries[i];
+                        if let Some(h) = read("HEAD") {
+                            e.head = Some(h);
+                        }
+                        read("gitdir").as_deref() == Some(&e.gitdir[..])
+                            && (e.commondir.is_none() || read("commondir") == e.commondir)
+                    }
+                    Err(_) => false,
+                },
+                _ => false,
+            };
+            if ok || !self.checkout_names(&self.entries[i]) {
+                continue;
+            }
+            match wd.lstat(&name) {
+                Ok(Some((Kind::Dir, _, _))) => {}
+                Ok(Some(_)) => {
+                    let _ = wd.unlink(&name);
+                    let _ = wd.mkdir(&name, 0o755);
+                }
+                _ => {
+                    let _ = wd.mkdir(&name, 0o755);
+                }
+            }
+            let Ok(d) = wd.sub(&name) else { continue };
+            let e = &self.entries[i];
+            let mut wrote = d
+                .write_atomic(OsStr::new("gitdir"), &e.gitdir, 0o644)
+                .is_ok();
+            if let Some(c) = &e.commondir {
+                wrote &= d.write_atomic(OsStr::new("commondir"), c, 0o644).is_ok();
+            }
+            if let Some(h) = &e.head
+                && d.lstat(OsStr::new("HEAD")).ok().flatten().is_none()
+            {
+                let _ = d.write_atomic(OsStr::new("HEAD"), h, 0o644);
+            }
+            if !wrote {
+                continue;
+            }
+            let path = self
+                .git_root
+                .as_ref()
+                .map(|(p, _)| p.clone())
+                .unwrap_or_else(|| self.project_path.join(".git"))
+                .join("worktrees")
+                .join(&name);
+            let mut ev =
+                events::guard_revert(now(), path.as_os_str().as_bytes(), &[], "worktree_entry");
+            ev.data
+                .insert("entry".into(), json!(name.to_string_lossy()));
+            self.emit(ev, audit);
+        }
+        // Restored entries included.
+        self.entry_dirs = self
+            .entries
+            .iter()
+            .filter_map(|e| wd.sub(&e.name).ok())
+            .collect();
+        self.wt_dir = Some(wd);
     }
 
     fn read_rel(&self, path: &Path) -> Option<Vec<u8>> {
@@ -517,15 +859,14 @@ impl St {
         }
         let qpath = qdir.join(format!("{:04}-{}", self.qn, name.to_string_lossy()));
         let _ = write_private(&qpath, content);
-        let rel = hooks_path.join(name);
-        let rel = rel.strip_prefix(&self.project_path).unwrap_or(&rel);
+        let rel = self.manifest_rel(&hooks_path.join(name));
         append_manifest(
             &self.gdir,
             self.qn,
             if link { "link" } else { "hook" },
             mode,
             &qpath,
-            rel,
+            &rel,
         );
         if unlink {
             let _ = hooks.unlink(name);
@@ -534,12 +875,13 @@ impl St {
         if !self.report.quarantined.contains(&n) {
             self.report.quarantined.push(n);
         }
-        audit.audit(events::guard_quarantine(
+        let ev = events::guard_quarantine(
             now(),
             hooks_path.join(name).as_os_str().as_bytes(),
             content,
             qpath.as_os_str().as_bytes(),
-        ));
+        );
+        self.emit(ev, audit);
         self.quarantined.push(Quarantined {
             n: self.qn,
             name: name.to_os_string(),
@@ -647,12 +989,8 @@ impl St {
                 "dangerous_key"
             };
             let pairs: Vec<(&str, &str)> = keys.iter().map(|k| (k.as_str(), "")).collect();
-            audit.audit(events::guard_revert(
-                now(),
-                c.path.as_os_str().as_bytes(),
-                &pairs,
-                reason,
-            ));
+            let ev = events::guard_revert(now(), c.path.as_os_str().as_bytes(), &pairs, reason);
+            self.emit(ev, audit);
             let path = c.path.clone();
             self.qn += 1;
             let qdir = self.gdir.join("quarantine");
@@ -662,8 +1000,8 @@ impl St {
             }
             let qpath = qdir.join(format!("{:04}-config", self.qn));
             let _ = write_private(&qpath, &cur);
-            let rel = path.strip_prefix(&self.project_path).unwrap_or(&path);
-            append_manifest(&self.gdir, self.qn, "config", mode, &qpath, rel);
+            let rel = self.manifest_rel(&path);
+            append_manifest(&self.gdir, self.qn, "config", mode, &qpath, &rel);
             self.config_q.insert(path.clone(), self.qn);
             self.agent_configs.insert(path.clone(), cur);
             match self.report.reverted.iter_mut().find(|(p, _)| *p == path) {
@@ -684,10 +1022,17 @@ impl St {
         let p = ptr_of(&self.project);
         if p != self.ptr {
             self.ptr = p;
-            self.load_git(true);
+            // A linked worktree keeps guarding the common dir it was granted.
+            if !self.worktree {
+                self.shared = None;
+                self.load_git(true);
+            }
         }
+        // One guard acts on a change; the others then find it equal to the baseline.
+        let _held = self.shared.as_ref().and_then(|s| s.lock());
         self.scan_hooks(audit);
         self.scan_configs(audit);
+        self.scan_entries(audit);
     }
 
     fn targets(&self) -> watch::Targets {
@@ -704,6 +1049,18 @@ impl St {
                 dirs.push(c.dir.fd());
             }
             files.push((c.dir.fd(), c.name.clone()));
+        }
+        if let Some(w) = &self.wt_dir {
+            dirs.push(w.fd());
+        }
+        for d in &self.entry_dirs {
+            // inotify watches a directory's entries; kqueue needs the files themselves.
+            if cfg!(target_os = "linux") {
+                dirs.push(d.fd());
+            }
+            for f in ["gitdir", "commondir", "HEAD"] {
+                files.push((d.fd(), OsString::from(f)));
+            }
         }
         watch::Targets { dirs, files }
     }
@@ -746,7 +1103,8 @@ fn watcher(
         lock(&st).rescan(hooks.as_ref());
         match &armed {
             Some(w) => {
-                while !stop.load(Ordering::SeqCst) && !w.wait(Duration::from_millis(200), wake) {}
+                // Halting writes to `wake`, which ends the wait: the timeout is only a fallback.
+                while !stop.load(Ordering::SeqCst) && !w.wait(Duration::from_secs(5), wake) {}
             }
             None => {
                 {
@@ -756,12 +1114,11 @@ fn watcher(
                         hooks.notice(WATCH_NOTICE);
                     }
                 }
-                for _ in 0..10 {
-                    if stop.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    let _ = watch::poll_pair(wake, -1, Duration::from_millis(100));
+                // Rescan once a second; halting ends the wait early through `wake`.
+                if stop.load(Ordering::SeqCst) {
+                    return;
                 }
+                let _ = watch::poll_pair(wake, -1, Duration::from_secs(1));
             }
         }
     }
@@ -835,6 +1192,10 @@ impl Guard {
             .create(&gdir)?;
         let pdir = Dir::open(project)?;
         let ptr = ptr_of(&pdir);
+        let (worktree, own_entry) = match git_link(project) {
+            GitLink::Worktree { admin, .. } => (true, admin.file_name().map(OsStr::to_os_string)),
+            _ => (false, None),
+        };
         let mut st = St {
             project: pdir,
             project_path: project.to_path_buf(),
@@ -851,6 +1212,15 @@ impl Guard {
             config_q: HashMap::new(),
             qn: 0,
             noticed: false,
+            state_dir: state_dir.to_path_buf(),
+            session: session.to_string(),
+            git_root: None,
+            worktree,
+            own_entry,
+            shared: None,
+            wt_dir: None,
+            entries: vec![],
+            entry_dirs: vec![],
         };
         st.load_git(false);
         let mut manifest = serde_json::Map::new();
@@ -1147,6 +1517,9 @@ impl Guard {
     }
     pub fn stop(self) {
         self.halt();
+        if let Some(mut s) = lock(&self.st).shared.take() {
+            s.leave();
+        }
     }
 }
 
@@ -1336,6 +1709,11 @@ fn unresolved(gdir: &Path) -> Vec<StoredItem> {
 
 /// The `project` record of a session's snapshot: (device, inode, path).
 fn stored_project(gdir: &Path) -> Option<((u64, u64), PathBuf)> {
+    stored_record(gdir, "project")
+}
+
+/// A `<dev>\n<ino>\n<path>` record of a session's snapshot (`project` or `gitdir`).
+fn stored_record(gdir: &Path, want: &str) -> Option<((u64, u64), PathBuf)> {
     let b = std::fs::read(gdir.join("snapshot")).ok()?;
     let mut i = 0;
     while let Some(nl) = b[i..].iter().position(|c| *c == b'\n') {
@@ -1344,7 +1722,7 @@ fn stored_project(gdir: &Path) -> Option<((u64, u64), PathBuf)> {
         let len: usize = len.parse().ok()?;
         let start = i + nl + 1;
         let body = b.get(start..start + len)?;
-        if name == "project" {
+        if name == want {
             let mut parts = body.splitn(3, |c| *c == b'\n');
             let dev = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
             let ino = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
@@ -1414,6 +1792,21 @@ pub fn review_stored(
         ));
     }
     let items = unresolved(&gdir);
+    // Items in a linked worktree's common dir: only into the directory the session guarded.
+    let git = if items.iter().any(|it| it.rel.starts_with("@gitdir")) {
+        let (gid, gpath) = stored_record(&gdir, "gitdir")
+            .ok_or_else(|| format!("no stored git dir record for {session}"))?;
+        let d = Dir::open(&gpath).map_err(|e| format!("{}: {e}", gpath.display()))?;
+        if fd_id(d.fd()) != Some(gid) {
+            return Err(format!(
+                "{} is no longer the git dir session {session} guarded (device and inode differ)",
+                gpath.display()
+            ));
+        }
+        Some(d)
+    } else {
+        None
+    };
     let total = items.len();
     let mut out = vec![];
     for (i, it) in items.iter().enumerate() {
@@ -1427,10 +1820,12 @@ pub fn review_stored(
         let act = ask_item(overlay, body, i, total, true, 'r');
         let outcome = if act {
             let name = it.rel.file_name().map(OsStr::to_os_string);
+            let (root, rel) = match (it.rel.strip_prefix("@gitdir"), &git) {
+                (Ok(r), Some(g)) => (g, r),
+                _ => (&project, it.rel.as_path()),
+            };
             let restored = name.and_then(|name| {
-                let d = project
-                    .walk(it.rel.parent().unwrap_or(Path::new("")))
-                    .ok()?;
+                let d = root.walk(rel.parent().unwrap_or(Path::new(""))).ok()?;
                 if it.kind == "link" {
                     let _ = d.unlink(&name);
                     d.symlink(&content, &name).ok()

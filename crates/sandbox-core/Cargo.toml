@@ -9,6 +9,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+vt100 = "0.18"
 serde_json = "1"
 ulid = "1"
 toml = "0.9"

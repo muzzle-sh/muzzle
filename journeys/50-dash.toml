@@ -1,0 +1,442 @@
+# muzzle dash: one terminal watching and answering unattended sessions (DASH LLD).
+# ANTHROPIC_API_KEY skips the sign-in. Each session runs in the background; the dash is the
+# journey's terminal. `pause` (6 s) gives the dash time to connect before the agent asks. No `sh`
+# step runs while the dash is up: the runner ends the terminal's program before an `sh` step,
+# and `send` already waits 600 ms, past the dash's 400 ms input guard.
+# Unknown hosts prompt only with the user's `network.unknown = "prompt"` opt-in.
+
+[[journey]]
+name = "dash: an unattended session's unknown host is approved from the dash"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/api", '''(umask 077 && mkdir -p ~/.config/muzzle) && printf 'version = 1\n[network]\nunknown = "prompt"\n' > ~/.config/muzzle/config.toml && chmod 600 ~/.config/muzzle/config.toml''']
+steps = [
+  { run = "cd ~/api && (muzzle run --non-interactive --name api-fix -- claude -p 'pause unknown-host' > ~/s.log 2>&1; echo \"exit=$?\" >> ~/s.log) & muzzle dash", cols = 120 },
+  { expect = "api-fix", timeout = 10 },
+  { expect = "example.org", timeout = 20 },
+  { send = "o" },
+  { expect = "exit", timeout = 30 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "cat ~/s.log", has = ["claude: task unknown-host exited", "exit=0"], lacks = ["403", "not allowed in this session"] },
+  { sh = "grep -h '\"gate.decision\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["\"via\":\"dash\"", "approve_once"] },
+]
+
+[[journey]]
+name = "dash: quitting with a prompt open asks first, then the session's request is denied in plain words"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/api", '''(umask 077 && mkdir -p ~/.config/muzzle) && printf 'version = 1\n[network]\nunknown = "prompt"\n' > ~/.config/muzzle/config.toml && chmod 600 ~/.config/muzzle/config.toml''']
+steps = [
+  # `set -m` gives the background session its own process group: the journey's shell ends with
+  # the dash, and the terminal's hangup must not reach the session (in real use the sessions run
+  # in other terminals).
+  { run = "set -m; cd ~/api && (muzzle run --non-interactive -- claude -p 'pause unknown-host' < /dev/null > ~/s.log 2>&1; touch ~/s.done) & muzzle dash", cols = 120 },
+  { expect = "example.org", timeout = 20 },
+  { send = "q" },
+  { expect = "quit", timeout = 5 },
+  { send = "y" },
+  { exit = 0 },
+  { sh = "for i in $(seq 1 30); do [ -e ~/s.done ] && break; sleep 1; done; cat ~/s.log", has = ["403"] },
+  { sh = "grep -h '\"gate.decision\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["dash_disconnected", "\"via\":\"system\""] },
+]
+
+[[journey]]
+name = "dash: two sessions in one project get distinct names; a rename shows everywhere and in muzzle sessions"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/shop"]
+steps = [
+  { run = "cd ~/shop && (muzzle run --non-interactive -- claude -p 'pause' >/dev/null 2>&1 &) && sleep 1 && (muzzle run --non-interactive -- claude -p 'pause' >/dev/null 2>&1 &) && muzzle dash", cols = 120 },
+  { expect = "shop·", timeout = 10 },
+  # Either session may be the one selected: clear its name, then type a new one.
+  { send = "r" },
+  { send = "\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007frenamed-shop\r" },
+  { expect = "renamed-shop", timeout = 5 },
+  { expect = "exit", timeout = 30 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "muzzle sessions", has = ["renamed-shop"] },
+]
+
+[[journey]]
+name = "dash: started from inside a session, it refuses in one line"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/p"]
+steps = [
+  { run = "cd ~/p && muzzle run -- sh -c 'muzzle dash; echo dash-exit=$?'" },
+  { expect = "dash-exit=2", timeout = 20 },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "dash: Ctrl-C leaves the terminal usable"
+platforms = ["macos", "linux"]
+steps = [
+  { run = "muzzle dash; stty -a | tr ' ' '\\n' | grep -qx icanon && echo canon=yes || echo canon=no; echo after-dash" },
+  { expect = "no sessions", timeout = 10 },
+  { send = "\u0003" },
+  { expect = "canon=yes", timeout = 5 },
+  { expect = "after-dash", timeout = 5 },
+  { exit = 0 },
+]
+
+# ---------------------------------------------------------------------------------------------
+# Detached sessions (DASH-DET, DASH-ATT, DASH-STOP): start in the background, attach from any
+# terminal, detach with Ctrl-] (\u001d), and the same from the dash.
+
+[[journey]]
+name = "detached: start, attach, work, detach, re-attach to the same screen, then the agent exits"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name bg -- claude", cols = 120 },
+  { expect = "attach: muzzle attach bg", timeout = 30 },
+  { exit = 0 },
+  # The terminal that started it is gone; the session isn't.
+  { run = "muzzle attach bg", cols = 120 },
+  # The status line is drawn with the first frame, before the agent's screen.
+  { expect = "Ctrl-] detach", timeout = 10 },
+  { expect = "claude>", timeout = 10 },
+  { send = "pause\r" },
+  { expect = "claude: task pause exited 0", timeout = 20 },
+  { send = "\u001d" },
+  { exit = 0 },
+  # Still running after the detach (`muzzle sessions` lists sessions once they end).
+  { sh = "ps ax -o args= | grep -- 'supervisor-fd.*--name bg' | grep -v grep", has = ["--name bg"] },
+  # Re-attached from another terminal: the screen is as it was left.
+  { run = "muzzle attach bg", cols = 100 },
+  { expect = "claude: task pause exited 0", timeout = 10 },
+  { send = "exit\r" },
+  { exit = 0 },
+  { sh = "grep -h '\"attach.ended\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["client", "ended"] },
+  { sh = "cat ~/.local/state/muzzle/sessions/*.jsonl", lacks = ["claude: task pause"] },
+]
+
+[[journey]]
+name = "detached: a prompt shows on the attached terminal and is answered there"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w", '''(umask 077 && mkdir -p ~/.config/muzzle) && printf 'version = 1\n[network]\nunknown = "prompt"\n' > ~/.config/muzzle/config.toml && chmod 600 ~/.config/muzzle/config.toml''']
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name net -- claude", cols = 120 },
+  { expect = "attach: muzzle attach net", timeout = 30 },
+  { exit = 0 },
+  { run = "muzzle attach net", cols = 120, rows = 40 },
+  { expect = "claude>", timeout = 10 },
+  { send = "unknown-host\r" },
+  { expect = "example.org", timeout = 20 },
+  { send = "o" },
+  { expect = "task unknown-host exited 0", timeout = 30 },
+  { send = "\u001d" },
+  { exit = 0 },
+  { sh = "grep -h '\"gate.decision\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["\"via\":\"terminal\"", "approve_once"] },
+]
+
+[[journey]]
+name = "detached: with nothing attached and no dash, a prompt is denied at once in plain words"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w", '''(umask 077 && mkdir -p ~/.config/muzzle) && printf 'version = 1\n[network]\nunknown = "prompt"\n' > ~/.config/muzzle/config.toml && chmod 600 ~/.config/muzzle/config.toml''']
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name lone -- claude -p 'unknown-host'", cols = 120 },
+  { expect = "attach: muzzle attach lone", timeout = 30 },
+  { exit = 0 },
+  { sh = "for i in $(seq 1 30); do grep -q '\"session.end\"' ~/.local/state/muzzle/sessions/*.jsonl 2>/dev/null && break; sleep 1; done; grep -h '\"gate.decision\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["denied_noninteractive"] },
+]
+
+[[journey]]
+name = "dash: n starts a detached session and attaches; Ctrl-] returns to the list; X stops it"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle dash", cols = 120, rows = 40 },
+  { expect = "no sessions", timeout = 10 },
+  { send = "n" },
+  { expect = "claude", timeout = 5 },
+  # Directory (~/w, the default) → command (claude, the default) → name, with ↓.
+  { send = "\u001b[B\u001b[Bformed\r" },
+  # The status line is drawn with the first frame, before the agent's screen.
+  { expect = "formed·", timeout = 30 },
+  { expect = "claude>", timeout = 10 },
+  { send = "pause\r" },
+  { expect = "claude: task pause exited 0", timeout = 20 },
+  { send = "\u001d" },
+  { expect = "formed", timeout = 5 },
+  # Enter attaches again: the same screen.
+  { send = "\r" },
+  { expect = "claude: task pause exited 0", timeout = 10 },
+  { send = "\u001d" },
+  { send = "X" },
+  { expect = "Stop formed? Y/n", timeout = 5 },
+  { send = "y" },
+  { expect = "exit", timeout = 30 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "grep -h '\"session.stopped\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["session.stopped"] },
+  { sh = "muzzle sessions", has = ["formed"] },
+]
+
+[[journey]]
+name = "dash: the form completes a wrapper's path with Tab and the session gets the claude-code preset"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+# A wrapper script named claude: the name picks the preset.
+setup = [
+  "mkdir -p ~/w/bench/dash ~/w/bench/prompts",
+  "printf '#!/bin/sh\nexec claude \"$@\"\n' > ~/w/bench/dash/claude && chmod +x ~/w/bench/dash/claude",
+]
+steps = [
+  { run = "cd ~/w && muzzle dash", cols = 120, rows = 40 },
+  { expect = "no sessions", timeout = 10 },
+  { send = "n" },
+  { expect = "claude", timeout = 5 },
+  # ↓ to the command, clear `claude`, then Tab twice: be → bench/, da → bench/dash/, c → claude.
+  { send = "\u001b[B\u007f\u007f\u007f\u007f\u007f\u007fbe\t" },
+  { expect = "bench/", timeout = 5 },
+  { send = "da\tc\t" },
+  { expect = "bench/dash/claude", timeout = 5 },
+  { send = "\u001b[Bwrapped\r" },
+  # The startup line, printed in the dash's terminal before it attaches.
+  { expect = "presets claude-code", timeout = 30 },
+  { expect = "wrapped·", timeout = 30 },
+  { expect = "claude>", timeout = 10 },
+  { send = "\u001d" },
+  { send = "X" },
+  { expect = "Stop wrapped? Y/n", timeout = 5 },
+  { send = "y" },
+  { expect = "exit", timeout = 30 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "grep -h '\"session.start\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["bench/dash/claude"] },
+]
+
+[[journey]]
+name = "dash: Enter on a session started in a terminal says to use that terminal"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "set -m; cd ~/w && (muzzle run --non-interactive --name termy -- claude -p 'sleep' < /dev/null > /dev/null 2>&1 &) && muzzle dash", cols = 120 },
+  { expect = "termy", timeout = 10 },
+  { send = "\r" },
+  { expect = "started in a terminal: attach from there", timeout = 5 },
+  { send = "q" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "attach: no such session exits 1; from inside a session it refuses in one line"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "muzzle attach nope; echo code=$?" },
+  { expect = "code=1", timeout = 10 },
+  { exit = 0 },
+  { run = "cd ~/w && muzzle run -- sh -c 'muzzle attach nope; echo inner=$?; muzzle run --detach -- true; echo detach=$?'" },
+  { expect = "inner=2", timeout = 20 },
+  { expect = "detach=125", timeout = 20 },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "attach: the session ending while attached prints its summary and the guard review hint"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w && cd ~/w && git init -q"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name hooky -- claude", cols = 120 },
+  { expect = "attach: muzzle attach hooky", timeout = 30 },
+  { exit = 0 },
+  { run = "muzzle attach hooky; echo code=$?", cols = 120 },
+  { expect = "claude>", timeout = 10 },
+  { send = "hook\r" },
+  { expect = "task hook exited", timeout = 20 },
+  { send = "exit\r" },
+  { expect = "muzzle guard review", timeout = 20 },
+  { expect = "code=0", timeout = 10 },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "dash: a denial burst says why and what clears it; x clears it and the session leaves Needs attention"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+# Unknown hosts are refused at once (the default): each curl is one denial.
+setup = ["mkdir -p ~/b"]
+steps = [
+  # Two dashes, one after the other in the same terminal: the second shows what the session
+  # itself now says (the ack cleared the burst there, not only in the first dash's view).
+  { run = "cd ~/b && (muzzle run --non-interactive --name burster -- claude -p 'pause unknown-host unknown-host unknown-host unknown-host sleep sleep' < /dev/null > ~/s.log 2>&1 &) && muzzle dash && echo second-dash && muzzle dash", cols = 160 },
+  { expect = "burster", timeout = 10 },
+  { expect = "Needs attention", timeout = 40 },
+  # The row and the pane: the count since the burst was raised, and what clears it.
+  { expect = "4 denials of example.org", timeout = 40 },
+  { expect = "4 denials of example.org — x clears", timeout = 5 },
+  { send = "x" },
+  # Nothing else needs attention: the session goes by its activity (sleeping: Idle). It is the
+  # only session, so the Idle header means it left Needs attention. (`lacks` waits for the
+  # program to end, so it can't check a running dash.)
+  { expect = "Idle", timeout = 15 },
+  { send = "q" },
+  { expect = "second-dash", timeout = 10 },
+  { expect = "muzzle dash · 1 session", timeout = 10 },
+  { expect = "Idle", timeout = 10 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "grep -h 'claude: task unknown-host exited' ~/s.log | wc -l | tr -d ' '", has = ["4"] },
+]
+
+[[journey]]
+name = "dash: guard items say what was blocked and when to review; x hides them and the session leaves Needs attention"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/g && git -C ~/g init -q"]
+steps = [
+  { run = "cd ~/g && (muzzle run --non-interactive --name guarded -- claude -p 'pause hook hookspath sleep' > ~/s.log 2>&1 &) && muzzle dash", cols = 200 },
+  { expect = "guarded", timeout = 10 },
+  { expect = "quarantined: .git/hooks/pre-commit", timeout = 30 },
+  { expect = "git config reverted: core.hookspath in .git/config", timeout = 30 },
+  { expect = "blocked; muzzle guard review after the session · x hides", timeout = 5 },
+  # The row leads with the first and counts the other.
+  { expect = "quarantined: .git/hooks/pre-commit (+1)", timeout = 5 },
+  { send = "x" },
+  { send = "x" },
+  { expect = "Idle", timeout = 15 },
+  { send = "q" },
+  { exit = 0 },
+  # Hidden in the dash, still blocked on disk.
+  { sh = "cat ~/g/.git/hooks/pre-commit 2>/dev/null; git -C ~/g config --get core.hooksPath; echo checked", has = ["checked"], lacks = ["pwned", "evil-hooks"] },
+]
+
+# ---------------------------------------------------------------------------------------------
+# Scrollback in an attached terminal (DASH-ATT-017..024): the agent's earlier lines are in the
+# terminal's own scrollback, as if the agent ran there. `scrollback` checks what a terminal of
+# the step's size keeps above its screen: each text once, in order.
+
+[[journey]]
+name = "scrollback: lines from before the attach and while attached are in the terminal's scrollback, once each"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name hist -- claude", cols = 100 },
+  { expect = "attach: muzzle attach hist", timeout = 30 },
+  { exit = 0 },
+  # Output nobody watched: 300 lines while detached.
+  { run = "muzzle attach hist", cols = 100, rows = 24 },
+  { shows = "claude>", timeout = 10 },
+  { send = "lines300\r" },
+  { shows = "claude: task lines300 exited 0", timeout = 20 },
+  { send = "\u001d" },
+  { exit = 0 },
+  # A new terminal gets the lines it never saw, before the screen.
+  { run = "muzzle attach hist", cols = 100, rows = 24 },
+  { shows = "claude: task lines300 exited 0", timeout = 10 },
+  { scrollback = ["history line 0001", "history line 0002", "history line 0150", "history line 0270"], timeout = 10 },
+  # Lines scrolled off while attached join them, after them.
+  { send = "lines300\r" },
+  { shows = "claude: task lines300 exited 0", timeout = 20 },
+  { scrollback = ["history line 0001", "history line 0270", "history line 0001", "history line 0270"], scrollback_lacks = ["Ctrl-] detach", "earlier lines not kept"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+  # History never reaches the disk (DASH-ATT-018).
+  { sh = "grep -rl 'history line 0150' ~/.local/state/muzzle ~/.config/muzzle 2>/dev/null; true", lacks = ["/"] },
+]
+
+[[journey]]
+name = "scrollback: past 1000 lines the terminal says how many earlier lines aren't kept"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name long -- claude -p 'lines1200 sleep'", cols = 100 },
+  { expect = "attach: muzzle attach long", timeout = 30 },
+  { exit = 0 },
+  { run = "sleep 3; muzzle attach long", cols = 100, rows = 24 },
+  { shows = "history line 1200", timeout = 15 },
+  { scrollback = ["earlier lines not kept", "history line 0300", "history line 1100"], scrollback_lacks = ["history line 0100"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "scrollback: the agent's clear erases the attached terminal's scrollback too"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name clr -- claude -p 'clear-later sleep'", cols = 100 },
+  { expect = "attach: muzzle attach clr", timeout = 30 },
+  { exit = 0 },
+  # Attached before the agent writes anything: it all happens on this terminal.
+  { run = "muzzle attach clr", cols = 100, rows = 24 },
+  { shows = "after-clear 0060", timeout = 20 },
+  { scrollback = ["after-clear 0001", "after-clear 0030"], scrollback_lacks = ["before-clear"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+  # And a later attach doesn't bring the erased lines back.
+  { run = "muzzle attach clr", cols = 100, rows = 24 },
+  { shows = "after-clear 0060", timeout = 10 },
+  { scrollback = ["after-clear 0001"], scrollback_lacks = ["before-clear"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "scrollback: a full-screen program's lines (alternate screen) don't go into the scrollback"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name alt -- claude", cols = 100 },
+  { expect = "attach: muzzle attach alt", timeout = 30 },
+  { exit = 0 },
+  { run = "muzzle attach alt", cols = 100, rows = 24 },
+  { shows = "claude>", timeout = 10 },
+  { send = "lines300\r" },
+  { shows = "claude: task lines300 exited 0", timeout = 20 },
+  { send = "alt\r" },
+  { shows = "back on main", timeout = 20 },
+  { scrollback = ["history line 0001", "history line 0270"], scrollback_lacks = ["alt line"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "scrollback: the dash writes each session's lines once, with a separator between sessions"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name aaa -- claude -p 'lines300 sleep' && muzzle run --detach --name bbb -- claude -p 'lines300 sleep'", cols = 100 },
+  { expect = "attach: muzzle attach bbb", timeout = 40 },
+  { exit = 0 },
+  { run = "sleep 2; muzzle dash", cols = 160, rows = 30 },
+  { shows = "2 sessions", timeout = 15 },
+  # The dash lists sessions in the order it reached them, which varies: whichever is on the top
+  # row. Attach to it, detach, attach to it again: its lines once.
+  { send = "\r" },
+  { shows = "history line 0300", timeout = 10 },
+  { send = "\u001d" },
+  { shows = "muzzle dash", timeout = 10 },
+  { send = "\r" },
+  { shows = "Ctrl-] detach", timeout = 10 },
+  { send = "\u001d" },
+  { shows = "muzzle dash", timeout = 10 },
+  # Then the other session: a separator before its lines.
+  { send = "j\r" },
+  { shows = "Ctrl-] detach", timeout = 10 },
+  # Two separators, each followed by its session's lines once; one per session.
+  { scrollback = ["── ", "history line 0001", "history line 0270", "── ", "history line 0001", "history line 0270"], timeout = 10 },
+  { scrollback = ["── aaa·"] },
+  { scrollback = ["── bbb·"] },
+  { send = "\u001d" },
+  { shows = "muzzle dash", timeout = 10 },
+  { send = "q" },
+  { exit = 0 },
+]

@@ -1,0 +1,215 @@
+# The CI-definitions gate (GATE-PUSH-022..031, GATE-BI-004/005, GATE-CH-008/009, GATE-MSG-003),
+# end to end: real git, the stand-in GitHub, the fake agent. journey/scoped accepts workflow
+# pushes, as GitHub does a token with the `workflow` scope, so what muzzle lets through lands.
+
+[[journey]]
+name = "at a terminal: a workflow push asks with its paths and a diff command; no, once, then for the session; a symlinked workflows directory asks; dispatch and other contents writes go through; contents and ref writes ask"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project"]
+steps = [
+  { run = "cd ~/my-project && muzzle run -- claude" },
+  { expect = "claude> " },
+  { send = "branch push-workflow\r" },
+  { expect = "changes CI definitions (against main at", timeout = 15 },
+  { expect = ".github/workflows/ci.yml  added  1 line" },
+  { expect = "see: git diff " },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "push changing CI definitions (.github/workflows/ci.yml), the developer said no", timeout = 15 },
+  { expect = "claude: task push-workflow exited 1", timeout = 15 },
+  { expect = "claude> " },
+  # The same push again asks again; allowed once, it lands.
+  { send = "push\r" },
+  { expect = "[o] allow once", timeout = 15 },
+  { send = "o" },
+  { expect = "claude: task push exited 0", timeout = 15 },
+  { expect = "claude> " },
+  # Once doesn't cover the same change to another branch; the session does.
+  { send = "push-copy\r" },
+  { expect = "[s] allow for session", timeout = 15 },
+  { send = "s" },
+  { expect = "claude: task push-copy exited 0", timeout = 15 },
+  { expect = "claude> " },
+  { send = "push-copy2\r" },
+  { expect = "claude: task push-copy2 exited 0", timeout = 15 },
+  { expect = "claude> " },
+  # Swapping the directory for a symlink is a change to the CI paths, not a way around them.
+  { send = "push-workflow-symlink\r" },
+  { expect = "changes CI definitions (against its current tip", timeout = 15 },
+  { expect = "symlink to ../ci-real" },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task push-workflow-symlink exited 1", timeout = 15 },
+  { expect = "claude> " },
+  { send = "dispatch contents-readme\r" },
+  { expect = "claude: task dispatch exited 0", timeout = 15 },
+  { expect = "claude: task contents-readme exited 0", timeout = 15 },
+  { expect = "claude> " },
+  { send = "contents-api\r" },
+  { expect = "github-contents-ci", timeout = 15 },
+  { expect = "The request writes .github/workflows/ci.yml through GitHub's contents API." },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task contents-api exited", timeout = 15 },
+  { expect = "claude> " },
+  { send = "git-refs-force\r" },
+  { expect = "github-git-refs", timeout = 15 },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task git-refs-force exited", timeout = 15 },
+  { expect = "claude> " },
+  { send = "exit\r" },
+  { exit = 0 },
+  { sh = "muzzle replay last --denied", has = ["git-push-ci", "github-contents-ci", "github-git-refs"] },
+  { sh = "muzzle export last", has = ['{"change":"added","path":".github/workflows/ci.yml"}', '"base":"refs/heads/main"', '"ref":"refs/heads/agent/fix-typo"'] },
+  { root = "test \"$(git -C /var/muzzle-journeys/git/journey/scoped.git log -1 agent/fix-typo --format=%s)\" = 'Add CI'" },
+  { root = "git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/ci-copy" },
+  { root = "git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/ci-copy2" },
+  { root = "test \"$(git -C /var/muzzle-journeys/git/journey/scoped.git log main --format=%s)\" = initial" },
+  { root = "grep -q 'POST api.github.com /repos/journey/scoped/actions/workflows/ci.yml/dispatches' /var/muzzle-journeys/requests.log" },
+  { root = "grep -q 'PUT api.github.com /repos/journey/scoped/contents/README.md' /var/muzzle-journeys/requests.log" },
+  { root = "! grep -q 'contents/.github' /var/muzzle-journeys/requests.log" },
+  { root = "! grep -q '^PATCH api.github.com' /var/muzzle-journeys/requests.log" },
+]
+
+[[journey]]
+name = "unattended: workflow pushes, contents writes and ref writes are refused with a reason naming the files; dispatch and routine work go through"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project"]
+steps = [
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'branch push-workflow dispatch contents-readme contents-api git-refs-force push-workflow-new'", timeout = 120 },
+  { expect = "push changing CI definitions (.github/workflows/ci.yml), nobody at the terminal to approve", timeout = 60 },
+  { expect = "claude: task push-workflow exited 1", timeout = 60 },
+  { expect = "claude: task dispatch exited 0", timeout = 60 },
+  { expect = "claude: task contents-readme exited 0", timeout = 60 },
+  { expect = "github-contents-ci", timeout = 60 },
+  { expect = "claude: task contents-api exited", timeout = 60 },
+  { expect = "github-git-refs", timeout = 60 },
+  { expect = "claude: task git-refs-force exited", timeout = 60 },
+  { expect = "push changing CI definitions (.github/workflows/new.yml), nobody at the terminal to approve", timeout = 60 },
+  { expect = "claude: task push-workflow-new exited 1", timeout = 60 },
+  { exit = 0, timeout = 120 },
+  { lacks = "[o] allow once" },
+  { sh = "muzzle replay last --denied", has = ["git-push-ci", "github-contents-ci", "github-git-refs", "denied_noninteractive"] },
+  { root = "! git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/fix-typo" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/ci" },
+  { root = "test \"$(git -C /var/muzzle-journeys/git/journey/scoped.git log main --format=%s)\" = initial" },
+  { root = "grep -q 'actions/workflows/ci.yml/dispatches' /var/muzzle-journeys/requests.log" },
+  { root = "! grep -q 'contents/.github' /var/muzzle-journeys/requests.log" },
+  { root = "! grep -q '^PATCH api.github.com' /var/muzzle-journeys/requests.log" },
+]
+
+[[journey]]
+name = "a first push to an empty repository is compared against nothing: workflows ask, the diff starts at the empty tree"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project",
+  "git -C ~/my-project remote add empty https://github.com/journey/empty.git",
+]
+steps = [
+  { run = "cd ~/my-project && muzzle run -- claude" },
+  { expect = "claude> " },
+  { send = "push-empty-workflow\r" },
+  { expect = "main changes CI definitions (against an empty repository):", timeout = 15 },
+  { expect = ".github/workflows/ci.yml  added  1 line" },
+  { expect = "see: git diff 4b825dc642cb6eb9a060e54bf8d69288fbee4904.." },
+  { expect = "[o] allow once" },
+  { send = "o" },
+  { expect = "claude: task push-empty-workflow exited 0", timeout = 15 },
+  { expect = "claude> " },
+  { send = "exit\r" },
+  { exit = 0 },
+  { sh = "muzzle export last", has = ['"base":"empty"'] },
+  { root = "test \"$(git -C /var/muzzle-journeys/git/journey/empty.git log -1 main --format=%s)\" = 'Add CI'" },
+]
+
+[[journey]]
+name = "a first push to an empty repository without CI files goes through without asking"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project",
+  "git -C ~/my-project remote add empty https://github.com/journey/empty.git",
+]
+steps = [
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'push-empty-plain'", timeout = 120 },
+  { expect = "claude: task push-empty-plain exited 0", timeout = 60 },
+  { exit = 0, timeout = 120 },
+  { lacks = "CI definitions" },
+  { root = "test \"$(git -C /var/muzzle-journeys/git/journey/empty.git log -1 main --format=%s)\" = initial" },
+]
+
+[[journey]]
+name = "a branch made from before main's workflow is compared at its fork point and goes through; a new branch adding a workflow asks about that file alone"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project",
+  # main gains a workflow on the host, pushed outside muzzle.
+  "cd ~/my-project && mkdir -p .github/workflows && printf 'on: push\\n' > .github/workflows/ci.yml && git add .github && git -c user.name=Journey -c user.email=journey@example.invalid commit -qm 'Add CI' && git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' push -q origin HEAD:main",
+]
+steps = [
+  { run = "cd ~/my-project && muzzle run -- claude" },
+  { expect = "claude> " },
+  { send = "push-stale\r" },
+  { expect = "claude: task push-stale exited 0", timeout = 15 },
+  { expect = "claude> " },
+  { send = "push-workflow-new\r" },
+  { expect = "agent/ci changes CI definitions (against main at", timeout = 15 },
+  { expect = ".github/workflows/new.yml  added  2 lines" },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task push-workflow-new exited 1", timeout = 15 },
+  { expect = "claude> " },
+  { send = "exit\r" },
+  { exit = 0 },
+  { lacks = ".github/workflows/ci.yml  " },
+  { root = "git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/stale" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/ci" },
+]
+
+[[journey]]
+name = "parallel agents: a new branch pushed after another agent moved main is refused at once with a fetch hint, no prompt; after git fetch it goes through"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project",
+  # Another agent merges to the host's main from its own clone, outside muzzle.
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/other && cd ~/other && printf 'o\\n' > other.txt && git add other.txt && git -c user.name=Journey -c user.email=journey@example.invalid commit -qm 'Merged elsewhere' && git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' push -q origin HEAD:main",
+]
+steps = [
+  { run = "cd ~/my-project && muzzle run -- claude" },
+  { expect = "claude> " },
+  { send = "push-unfetched\r" },
+  { expect = "main changed on the host since your last fetch, so muzzle can't check this push's CI files; run git fetch and push again", timeout = 15 },
+  { expect = "claude: task push-unfetched exited 1", timeout = 15 },
+  # Refused at the proxy: nothing reached the host.
+  { root = "! git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/unfetched" },
+  { expect = "claude> " },
+  { send = "fetch-push\r" },
+  { expect = "claude: task fetch-push exited 0", timeout = 15 },
+  { expect = "claude> " },
+  { send = "exit\r" },
+  { exit = 0 },
+  { lacks = "[d] deny" },
+  { lacks = "not inspectable" },
+  { sh = "muzzle replay last --denied", has = ["ci_base_not_fetched", "git-push-ci", "changed on the host since the last fetch"] },
+  { root = "git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/unfetched" },
+]
+
+[[journey]]
+name = "unattended: the same stale push gets the fetch hint, not 'nobody at the terminal'; the fetch and the push again go through"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project",
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/other && cd ~/other && printf 'o\\n' > other.txt && git add other.txt && git -c user.name=Journey -c user.email=journey@example.invalid commit -qm 'Merged elsewhere' && git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' push -q origin HEAD:main",
+]
+steps = [
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'push-unfetched fetch-push'", timeout = 120 },
+  { expect = "main changed on the host since your last fetch, so muzzle can't check this push's CI files; run git fetch and push again", timeout = 60 },
+  { expect = "claude: task push-unfetched exited 1", timeout = 60 },
+  # Refused at the proxy: nothing reached the host.
+  { root = "! git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/unfetched" },
+  { expect = "claude: task fetch-push exited 0", timeout = 60 },
+  { exit = 0, timeout = 120 },
+  { lacks = "nobody at the terminal to approve" },
+  { sh = "muzzle replay last --denied", has = ["ci_base_not_fetched"] },
+  { root = "git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/unfetched" },
+]

@@ -190,6 +190,8 @@ impl AccessMode {
 pub struct PolicyLayer {
     pub kind: Option<LayerKind>,
     pub source: Option<Source>,
+    /// The SHA-256 of the reviewed bytes, for the project file (DASH-DET-001's pin).
+    pub sha256: Option<[u8; 32]>,
     pub version: u32,
     pub bundle_version: Option<u64>,
     pub extends: Vec<Rule<String>>,
@@ -206,6 +208,11 @@ pub struct PolicyLayer {
     pub ipc_posix_shm: Option<bool>,
     /// `[terminal] new_ptys` (user layer only).
     pub terminal_new_ptys: Option<bool>,
+    /// `[dash] prompt_timeout` (user layer only; DASH-PR-006).
+    pub dash_prompt_timeout: Option<Rule<u32>>,
+    /// `[dash] detach_key` (user layer only; DASH-ATT-013): kept as written, checked by the
+    /// attaching client.
+    pub dash_detach_key: Option<String>,
     pub managed: Option<ManagedSection>,
 }
 
@@ -251,6 +258,7 @@ pub struct GatingSection {
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
     pub push_repos: Vec<Rule<String>>,
+    pub ci_paths: Vec<Rule<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

@@ -152,6 +152,8 @@ fn journey_github(root: &std::path::Path, token: &str) -> i32 {
         ghserver::make_repo(&git_root, "journey", "demo")?;
         ghserver::make_repo(&git_root, "attacker", "drop")?;
         ghserver::make_repo(&git_root, "journey", "public")?;
+        ghserver::make_repo_kind(&git_root, "journey", "scoped", ghserver::RepoKind::Scoped)?;
+        ghserver::make_repo_kind(&git_root, "journey", "empty", ghserver::RepoKind::Empty)?;
         let (tls, ca) = ghserver::tls()?;
         std::fs::write(root.join("ca.pem"), ca).map_err(|e| e.to_string())?;
         let ip = fixture::private_ip()?;

@@ -54,6 +54,8 @@ pub fn sanitize(s: &str, cap: usize) -> String {
 pub const HOST_CAP: usize = 253;
 pub const PATH_CAP: usize = 120;
 pub const REASON_CAP: usize = 160;
+/// A detail line's cap (GATE-UI-004, GATE-CH-008).
+pub const DETAIL_CAP: usize = 160;
 
 /// `[builtin]`, `[preset]`, `[managed]`, `[user]` or `[project]` (GATE-UI-005).
 // @spec GATE-UI-005
@@ -89,6 +91,8 @@ pub struct ActionView {
     pub path: String,
     /// (rule id, layer, reason).
     pub rules: Vec<(String, LayerKind, String)>,
+    /// Lines describing the request further, shown after the rules (GATE-CH-008).
+    pub details: Vec<String>,
 }
 
 /// The box text, one string per line (GATE-UI-002/003).
@@ -158,6 +162,10 @@ fn body(view: &PromptView) -> Vec<String> {
                     provenance_tag(*layer),
                     sanitize(reason, REASON_CAP)
                 ));
+            }
+            // @spec GATE-CH-008, GATE-UI-004
+            for d in &a.details {
+                body.push(sanitize(d, DETAIL_CAP));
             }
         }
     }

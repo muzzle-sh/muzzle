@@ -22,7 +22,7 @@ mod lnx {
     use sandbox_core::proc::spawn::{Command, SpawnOptions, spawn};
     use sandbox_core::spec::{Applied, SandboxSpec};
     use sandbox_linux::detect::{Features, Layers, check, detect};
-    use sandbox_linux::sandbox::{Hooks, LinuxSandbox};
+    use sandbox_linux::sandbox::{Hooks, LinuxSandbox, etc_java};
     use sandbox_linux::seccomp::{Arch, sys};
     use sandbox_linux::selfprot::make_nondumpable;
     use sandbox_linux::track::{
@@ -402,6 +402,48 @@ mod lnx {
         if std::path::Path::new("/etc/gitconfig").exists() {
             assert_eq!(r[11], "ok", "{r:?}");
         }
+    }
+
+    // The JDK's config dirs are picked from /etc's entries by name.
+    // @spec LNX-FS-004
+    pub fn fs_004_etc_java_entries() {
+        let names = [
+            "java",
+            "java-17-openjdk",
+            "java-21-openjdk",
+            "javax",
+            "java_home",
+            "jvm",
+            "openjdk-java",
+            "java-",
+            "passwd",
+        ]
+        .map(String::from);
+        assert_eq!(
+            etc_java(names.into_iter()),
+            ["java", "java-", "java-17-openjdk", "java-21-openjdk"]
+        );
+    }
+
+    // A packaged JDK's settings, linked into /etc, are readable; its neighbours aren't.
+    // @spec LNX-FS-004
+    pub fn fs_004_packaged_jdk_config_readable() {
+        let Some(dir) = std::fs::read_dir("/etc").unwrap().find_map(|e| {
+            let e = e.unwrap();
+            let n = e.file_name().into_string().ok()?;
+            let f = e.path().join("security/java.security");
+            ((n == "java" || n.starts_with("java-")) && f.exists()).then_some(f)
+        }) else {
+            eprintln!("no packaged JDK config under /etc; skipped");
+            return;
+        };
+        let s = session();
+        let (_st, r) = s.run(
+            &s.spec(),
+            &format!("read {}; read /etc/hostname", dir.display()),
+        );
+        assert_eq!(r[0], "ok", "{r:?}");
+        assert!(denied(&r[1]), "{r:?}");
     }
 
     // @spec LNX-FS-005
@@ -1414,6 +1456,8 @@ mod lnx {
             t!(fs_002_read_and_write_grants),
             t!(fs_003_missing_paths_skipped_and_listed),
             t!(fs_004_base_grants),
+            t!(fs_004_etc_java_entries),
+            t!(fs_004_packaged_jdk_config_readable),
             t!(fs_005_only_the_session_pty_slave),
             t!(fs_006_007_011_proc_tree_no_tmp_no_shm),
             t!(tmp_001_002_003_private_tmp),

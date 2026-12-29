@@ -232,7 +232,14 @@ pub const ROUTINE_FIELDS: &[&str] = &[
     "addAssigneesToAssignable",
     "addReaction",
     "removeReaction",
+    "mergePullRequest",
 ];
+
+/// Whether the mutation merges a pull request: routine only for the session's own pull
+/// requests (GATE-GQL-008), which the caller checks.
+pub fn merges(fields: &[String]) -> bool {
+    fields.iter().any(|f| f == "mergePullRequest")
+}
 
 /// Every field is on the routine list, and there is at least one (GATE-GQL-004).
 // @spec GATE-GQL-004

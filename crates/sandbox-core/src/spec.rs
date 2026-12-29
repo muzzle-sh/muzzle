@@ -27,9 +27,15 @@ pub struct SandboxSpec {
     /// macOS: the top-level entries of `/private/tmp` at session start (MAC-FS-008); `None`
     /// keeps `/tmp` sealed.
     pub tmp_existing: Option<Vec<PathBuf>>,
+    /// macOS: the top-level entries of the Darwin per-user temp dir at session start
+    /// (MAC-FS-009); `None` keeps it sealed, apart from xcrun's cache (MAC-BASE-015).
+    pub user_temp_existing: Option<Vec<PathBuf>>,
     /// Linux: give the session a private `/tmp` in a user namespace (LNX-TMP-002).
     pub private_tmp: bool,
     pub unix_sockets: Vec<PathBuf>,
+    /// Dirs whose unix sockets the agent may never connect to, whatever else is granted: the
+    /// dash run dirs (DASH-SEC-001).
+    pub deny_connect: Vec<PathBuf>,
     pub posix_shm: bool,
     /// `[terminal] new_ptys`: the agent may create ptys and open their slaves (LNX-FS-010, MAC-BASE-014).
     pub new_ptys: bool,
@@ -79,7 +85,9 @@ impl SandboxSpec {
             loopback_ports: p.network.loopback_ports.iter().map(|r| r.value).collect(),
             loopback_closed: None,
             tmp_existing: None,
+            user_temp_existing: None,
             private_tmp: false,
+            deny_connect: vec![],
             unix_sockets: p
                 .network
                 .unix_sockets

@@ -1444,6 +1444,169 @@ fn push_body(caps: &str) -> Vec<u8> {
     b
 }
 
+// @spec GATE-MSG-003, EGR-GIT-004
+#[test]
+fn msg_003_ci_refs_get_the_ci_action() {
+    use egress::git::push_rejection_with;
+    let text = "muzzle: POST github.com/o/r.git/git-receive-pack needs approval under gate rule git-push-ci\n";
+    let what = vec![(
+        "refs/heads/main".to_string(),
+        "push changing CI definitions (.github/workflows/ci.yml)".to_string(),
+    )];
+    let report = |caps: &str, reason: &str, what: &[(String, String)]| -> Vec<String> {
+        let out = push_rejection_with(
+            "POST",
+            "/o/r.git/git-receive-pack",
+            &push_body(caps),
+            text,
+            reason,
+            what,
+        )
+        .unwrap();
+        let p = pkts(&out);
+        let band1: Vec<u8> = if caps.contains("side-band") {
+            p.iter()
+                .flatten()
+                .filter(|x| x[0] == 1)
+                .flat_map(|x| x[1..].to_vec())
+                .collect()
+        } else {
+            out.clone()
+        };
+        pkts(&band1)
+            .into_iter()
+            .flatten()
+            .map(|x| String::from_utf8(x).unwrap())
+            .collect()
+    };
+    for caps in ["report-status", "report-status side-band-64k"] {
+        assert_eq!(
+            report(caps, "denied_noninteractive", &what),
+            [
+                "unpack ok\n",
+                "ng refs/heads/main muzzle: blocked: push changing CI definitions (.github/workflows/ci.yml), nobody at the terminal to approve\n",
+                // A ref without a CI change keeps its own action.
+                "ng refs/tags/v1 muzzle: blocked: push to tag v1, nobody at the terminal to approve\n",
+            ],
+            "{caps}"
+        );
+    }
+    assert_eq!(
+        report("report-status", "user_cancelled", &what)[1],
+        "ng refs/heads/main muzzle: blocked: push changing CI definitions (.github/workflows/ci.yml), the developer said no\n"
+    );
+    // No overrides: the same as push_rejection.
+    assert_eq!(
+        push_rejection_with(
+            "POST",
+            "/o/r.git/git-receive-pack",
+            &push_body("report-status"),
+            text,
+            "timeout",
+            &[]
+        ),
+        egress::git::push_rejection(
+            "POST",
+            "/o/r.git/git-receive-pack",
+            &push_body("report-status"),
+            text,
+            "timeout"
+        )
+    );
+    // An override for a ref the push doesn't name changes nothing.
+    let stray = vec![(
+        "refs/heads/other".to_string(),
+        "push changing CI definitions (x)".to_string(),
+    )];
+    assert!(
+        !report("report-status", "timeout", &stray)
+            .iter()
+            .any(|l| l.contains("CI definitions"))
+    );
+    // An override can't smuggle a line break into the report.
+    let evil = vec![(
+        "refs/heads/main".to_string(),
+        "x\nng refs/heads/zzz forged".to_string(),
+    )];
+    let r = report("report-status", "timeout", &evil);
+    assert_eq!(r.len(), 3, "{r:?}");
+    assert!(r.iter().all(|l| l.matches('\n').count() == 1), "{r:?}");
+}
+
+// @spec GATE-MSG-004, EGR-GIT-004
+#[test]
+fn msg_004_not_fetched_refs_get_the_fetch_hint() {
+    use egress::git::push_rejection_with;
+    let text = "muzzle: POST github.com/o/r.git/git-receive-pack refused: main changed on the host since your last fetch, so muzzle can't check this push's CI files; run git fetch and push again\n";
+    let hint = vec![(
+        "refs/heads/main".to_string(),
+        "main changed on the host since your last fetch".to_string(),
+    )];
+    for caps in ["report-status", "report-status side-band-64k"] {
+        let out = push_rejection_with(
+            "POST",
+            "/o/r.git/git-receive-pack",
+            &push_body(caps),
+            text,
+            "ci_base_not_fetched",
+            &hint,
+        )
+        .unwrap();
+        let p = pkts(&out);
+        let band1: Vec<u8> = if caps.contains("side-band") {
+            p.iter()
+                .flatten()
+                .filter(|x| x[0] == 1)
+                .flat_map(|x| x[1..].to_vec())
+                .collect()
+        } else {
+            out.clone()
+        };
+        let lines: Vec<String> = pkts(&band1)
+            .into_iter()
+            .flatten()
+            .map(|x| String::from_utf8(x).unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "unpack ok\n",
+                "ng refs/heads/main muzzle: blocked: main changed on the host since your last fetch, so muzzle can't check this push's CI files; run git fetch and push again\n",
+                // The push's other refs keep GATE-MSG-002's line, with the same plain reason.
+                "ng refs/tags/v1 muzzle: blocked: push to tag v1, so muzzle can't check this push's CI files; run git fetch and push again\n",
+            ],
+            "{caps}"
+        );
+    } // A hint can't smuggle a line into the report (defence in depth: names are escaped first).
+    let evil = vec![(
+        "refs/heads/main".to_string(),
+        "main\nng refs/heads/zzz forged changed on the host since your last fetch".to_string(),
+    )];
+    let out = push_rejection_with(
+        "POST",
+        "/o/r.git/git-receive-pack",
+        &push_body("report-status"),
+        text,
+        "ci_base_not_fetched",
+        &evil,
+    )
+    .unwrap();
+    let lines: Vec<String> = pkts(&out)
+        .into_iter()
+        .flatten()
+        .map(|x| String::from_utf8(x).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines.iter().all(|l| l.matches('\n').count() == 1),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("ng refs/heads/zzz")),
+        "{lines:?}"
+    );
+}
+
 // @spec EGR-GIT-004, GATE-MSG-002
 #[test]
 fn git_004_refused_push_speaks_git() {
@@ -1556,5 +1719,33 @@ fn msg_002_refused_delete_names_the_branch() {
     assert!(
         s.contains("ng refs/heads/keep muzzle: blocked: delete branch keep, rule git-push-delete refuses it\n"),
         "{s}"
+    );
+}
+
+// A git push whose prompt timed out keeps GATE-MSG-002's ng line, not the 403 body's wording.
+// @spec GATE-MSG-010
+#[test]
+fn msg_010_timed_out_push_keeps_its_ng_line() {
+    let text = "muzzle: blocked: POST github.com/o/r.git/git-receive-pack needs approval under gate rule git-push-ci, and nobody answered muzzle's approval prompt within 60 s; run it again and answer the prompt, or raise [gating] prompt_timeout in your user config\n";
+    let out = egress::git::push_rejection(
+        "POST",
+        "/o/r.git/git-receive-pack",
+        &push_body("report-status"),
+        text,
+        "timeout",
+    )
+    .unwrap();
+    let report: Vec<Option<String>> = pkts(&out)
+        .into_iter()
+        .map(|x| x.map(|v| String::from_utf8(v).unwrap()))
+        .collect();
+    assert_eq!(
+        report,
+        [
+            Some("unpack ok\n".into()),
+            Some("ng refs/heads/main muzzle: blocked: push to main, nobody answered the approval prompt in time\n".into()),
+            Some("ng refs/tags/v1 muzzle: blocked: push to tag v1, nobody answered the approval prompt in time\n".into()),
+            None
+        ]
     );
 }

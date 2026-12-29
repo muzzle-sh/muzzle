@@ -35,7 +35,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 |---|---|---|
 | `v` | int | Event schema version (starts at 1). |
 | `seq` | string (u64) | Monotonic, gap-free from 0, assigned by the writer in arrival order. |
-| `ev_ns` | string (u64) | Monotonic nanoseconds since session start, **stamped by the producer** when the event happened. |
+| `ev_ns` | string (u64) | Nanoseconds since session start on a monotonic clock that keeps counting while the machine sleeps (`CLOCK_MONOTONIC` on macOS, `CLOCK_BOOTTIME` on Linux), **stamped by the producer** when the event happened. |
 | `ts` | string | Wall-clock event time (RFC 3339, ns, UTC), derived from the session's start time plus `ev_ns`. |
 | `type` | string | Event type (below). |
 | `data` | object | Type-specific payload. |
@@ -43,6 +43,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 | `hash` | hex | `SHA-256(prev_bytes ‖ JCS(record without "hash"))`, where `prev_bytes` is the raw 32 bytes. |
 
 - `seq` order is arrival order at the writer, and may differ slightly from `ev_ns` order. Readers that care about causality sort by `ev_ns`. All u64 values are encoded as decimal strings, so they survive JSON parsers that lose precision above 2^53.
+- **Why a clock that counts sleep.** Rust's `Instant` stops while the machine sleeps (macOS `CLOCK_UPTIME_RAW`, Linux `CLOCK_MONOTONIC`), so `ts` fell behind the wall clock by every sleep: after a run with the Mac idling on battery, the log was 24 minutes behind GitHub's own timestamps, and its records couldn't be matched to the agent's transcript.
 - **JCS** means RFC 8785 JSON Canonicalization Scheme, exactly. Each stored line is the JCS serialization of the full record, `hash` included. The verifier rejects duplicate keys, and rejects any line that is not byte-identical to its own JCS form. A SIEM's parser and muzzle's verifier therefore cannot read different values from the same bytes.
 - **Byte strings that aren't valid UTF-8**, such as Linux paths and argv, are encoded as `{"b64": "<base64>"}` instead of plain strings.
 - **Field limits:** any string field is capped at 4 KiB, after scrubbing, cut on a UTF-8 boundary. A truncated field ends with `…[+N bytes]`. Total argv is capped at 16 KiB.
@@ -60,8 +61,8 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 | `cred.inject` | CRED | credential **name**, destination host, decision. **Never the value.** |
 | `cred.withheld` | CRED | credential name, attempted destination, reason (`credential_unavailable`, `invalid_value`, `destination_mismatch`, `foreign_credential`, `position_not_header`, `plaintext`, `audit_degraded`) |
 | `gate.decision` | GATE | action class, matched rule ids with provenance, outcome (`allow`, `deny`, `approve_once`, `allow_session`, `allowlist`, `denied_noninteractive`, `auto_denied_repeat`, `auto_denied_flood`, `flood_override`, `prompt_queue_full`, `timeout`, `user_cancelled` (the developer denied the prompt), `cancelled`, `shutdown`, `audit_degraded`), time spent waiting |
-| `guard.quarantine` | GATE | guarded hook path, hash and size of the quarantined file (never content), quarantine location |
-| `guard.revert` | GATE | config file, reverted key names (never values), reason (`dangerous_key`, `gitdir_changed`) |
+| `guard.quarantine` | GATE | guarded hook path, hash and size of the quarantined file (never content), quarantine location; `shared_gitdir: true` when another session on the same git dir was live |
+| `guard.revert` | GATE | config file and reverted key names (never values), or the restored worktree entry's name; reason (`dangerous_key`, `gitdir_changed`, `worktree_entry`); `shared_gitdir: true` when another session on the same git dir was live |
 | `guard.restored` | GATE | item restored by the developer at session-end review |
 | `guard.review` | GATE | per-item outcome of the session-end review (`kept_blocked`, `restored`, `kept`, `reverted`, `deferred_noninteractive`) |
 | `policy.persisted` | POL | file written, entry added, new trust hash, or `refused_untrusted_change` |

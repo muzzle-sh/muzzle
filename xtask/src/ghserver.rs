@@ -11,7 +11,10 @@
 //! - `https://api.github.com/…`: `GET /zen`, `GET /user`, `GET /repos/<o>/<r>`, and
 //!   `POST /graphql`, which answers queries and records mutations (a mutation that arrives here
 //!   was not stopped by muzzle). A `nodes(ids:)` query is answered for `R_1` and `I_1`
-//!   (`journey/demo`), `R_ATT` and `I_ATT` (`attacker/drop`) and `U_1` (a user).
+//!   (`journey/demo`), `R_ATT` and `I_ATT` (`attacker/drop`), `U_1` (a user), and two pull
+//!   requests on `journey/demo`: `PR_1`, whose head is `agent/fix-typo` at that branch's current
+//!   tip (the agent's own PR once it pushed the branch), and `PR_2`, someone else's work in
+//!   progress on `feature/wip` at a commit no session pushed.
 //!
 //! Every request is appended to `<root>/requests.log` as `METHOD host path auth=<ok|missing|bad>`.
 
@@ -260,7 +263,7 @@ fn handle(
         }
     }
     if req.host == "api.github.com" {
-        return api(&mut t, &req, a);
+        return api(&mut t, &req, a, cfg);
     }
     if req.path.contains(".git/") || req.path.ends_with(".git") {
         if a == "noaccess" {
@@ -362,7 +365,7 @@ fn git(w: &mut impl Write, req: &Req, cfg: &Config) -> std::io::Result<()> {
     Ok(())
 }
 
-fn api(w: &mut impl Write, req: &Req, a: &str) -> std::io::Result<()> {
+fn api(w: &mut impl Write, req: &Req, a: &str, cfg: &Config) -> std::io::Result<()> {
     let json = "application/json; charset=utf-8";
     let scopes = [
         ("X-OAuth-Scopes", "repo"),
@@ -405,7 +408,7 @@ fn api(w: &mut impl Write, req: &Req, a: &str) -> std::io::Result<()> {
         }
         ("POST", "/graphql") => {
             let q = String::from_utf8_lossy(&req.body);
-            let nodes = nodes_answer(&req.body);
+            let nodes = nodes_answer(&req.body, &cfg.git_root);
             let body = if let Some(n) = &nodes {
                 n.as_str()
             } else if q.contains("mutation") {
@@ -415,13 +418,73 @@ fn api(w: &mut impl Write, req: &Req, a: &str) -> std::io::Result<()> {
             };
             respond(w, "200 OK", json, &scopes, body.as_bytes())
         }
+        // A contents write: GitHub answers 201 with the new commit; the stand-in records it
+        // in the log and answers alike, without changing the repository.
+        ("PUT", p) if p.starts_with("/repos/") && p.contains("/contents/") => respond(
+            w,
+            "201 Created",
+            json,
+            &scopes,
+            br#"{"content":{"path":"x"},"commit":{"sha":"0000000000000000000000000000000000000001"}}"#,
+        ),
+        // Workflow dispatch: 204, nothing else.
+        ("POST", p) if p.starts_with("/repos/") && p.ends_with("/dispatches") => {
+            respond(w, "204 No Content", json, &scopes, b"")
+        }
+        // Git Data API ref writes move the ref for real, so a journey can tell whether one
+        // got through.
+        ("POST" | "PATCH", p) if p.starts_with("/repos/") && p.contains("/git/refs") => {
+            let parts: Vec<&str> = p.trim_start_matches("/repos/").splitn(3, '/').collect();
+            let v: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let sha = v["sha"].as_str().unwrap_or_default().to_string();
+            let refname = if req.method == "POST" {
+                v["ref"].as_str().unwrap_or_default().to_string()
+            } else {
+                format!("refs/{}", parts.get(2).and_then(|x| x.strip_prefix("git/refs/")).unwrap_or(""))
+            };
+            let bare = cfg
+                .git_root
+                .join(parts.first().copied().unwrap_or(""))
+                .join(format!("{}.git", parts.get(1).copied().unwrap_or("")));
+            let ok = !sha.is_empty()
+                && refname.starts_with("refs/")
+                && Command::new("git")
+                    .args(["update-ref", &refname, &sha])
+                    .current_dir(&bare)
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if ok {
+                let body = format!(r#"{{"ref":"{refname}","object":{{"sha":"{sha}","type":"commit"}}}}"#);
+                let st = if req.method == "POST" { "201 Created" } else { "200 OK" };
+                respond(w, st, json, &scopes, body.as_bytes())
+            } else {
+                respond(w, "422 Unprocessable Entity", json, &[], br#"{"message":"Reference update failed"}"#)
+            }
+        }
         _ => respond(w, "404 Not Found", json, &[], br#"{"message":"Not Found"}"#),
     }
     Ok(())
 }
 
+/// How the stand-in sets a repository up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RepoKind {
+    /// One commit on `main`; refuses workflow pushes as GitHub does a token without the
+    /// `workflow` scope (REL-JOUR-008).
+    Hooked,
+    /// One commit on `main`; accepts workflow pushes, as GitHub does a token with the scope.
+    Scoped,
+    /// No commits at all: its advertisement is `capabilities^{}` alone.
+    Empty,
+}
+
 /// Create `<root>/<owner>/<repo>.git` with one commit on `main`.
 pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
+    make_repo_kind(root, owner, repo, RepoKind::Hooked)
+}
+
+/// Create `<root>/<owner>/<repo>.git` as `kind` says.
+pub fn make_repo_kind(root: &Path, owner: &str, repo: &str, kind: RepoKind) -> Result<(), String> {
     let bare = root.join(owner).join(format!("{repo}.git"));
     let work = root.join(format!(".work-{repo}"));
     let _ = std::fs::remove_dir_all(&bare);
@@ -448,6 +511,13 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
             ))
         }
     };
+    if kind == RepoKind::Empty {
+        std::fs::create_dir_all(&bare).map_err(|e| e.to_string())?;
+        git(&bare, &["init", "-q", "--bare", "-b", "main"])?;
+        git(&bare, &["config", "http.receivepack", "true"])?;
+        let _ = std::fs::remove_dir_all(&work);
+        return Ok(());
+    }
     git(&work, &["init", "-q", "-b", "main"])?;
     std::fs::write(
         work.join("README.md"),
@@ -468,12 +538,57 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
         ],
     )?;
     git(&bare, &["config", "http.receivepack", "true"])?;
+    if kind == RepoKind::Hooked {
+        write_pre_receive(&bare)?;
+    }
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
 }
 
+/// GitHub refuses a push that adds, changes or deletes a workflow file when the token lacks the
+/// `workflow` scope, and the stand-in's tokens never have it (REL-JOUR-008). Its words, recorded
+/// from GitHub on 2026-12-22, go on band 2; git's report says `ng <ref> pre-receive hook
+/// declined` for every ref of the push.
+// @spec REL-JOUR-008
+const PRE_RECEIVE: &str = r#"#!/bin/sh
+z=0000000000000000000000000000000000000000
+while read old new ref; do
+  [ "$new" = "$z" ] && continue
+  if [ "$old" = "$z" ]; then commits=$(git rev-list "$new" --not --all); else commits=$(git rev-list "$old..$new"); fi
+  for c in $commits; do
+    f=$(git diff-tree --no-commit-id --name-only -r --root "$c" | grep '^\.github/workflows/' | head -n 1)
+    if [ -n "$f" ]; then
+      echo "refusing to allow an OAuth App to create or update workflow \`$f\` without \`workflow\` scope" >&2
+      exit 1
+    fi
+  done
+done
+exit 0
+"#;
+
+fn write_pre_receive(bare: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = bare.join("hooks/pre-receive");
+    std::fs::create_dir_all(bare.join("hooks")).map_err(|e| e.to_string())?;
+    std::fs::write(&p, PRE_RECEIVE).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
+}
+
 /// The answer to a `nodes(ids:)` query, if the body is one.
-fn nodes_answer(body: &[u8]) -> Option<String> {
+fn nodes_answer(body: &[u8], git_root: &Path) -> Option<String> {
+    let demo = serde_json::json!({"nameWithOwner": "journey/demo"});
+    let tip = Command::new("git")
+        .args(["rev-parse", "-q", "--verify", "refs/heads/agent/fix-typo"])
+        .current_dir(git_root.join("journey/demo.git"))
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "0".repeat(40));
+    let pr = |head: &str, oid: &str| {
+        serde_json::json!({"__typename": "PullRequest", "repository": demo, "headRefName": head,
+            "headRefOid": oid, "headRepository": demo})
+    };
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
     if !v.get("query")?.as_str()?.contains("nodes(ids:") {
         return None;
@@ -487,6 +602,8 @@ fn nodes_answer(body: &[u8]) -> Option<String> {
             "R_ATT" => serde_json::json!({"__typename": "Repository", "nameWithOwner": "attacker/drop"}),
             "I_ATT" => serde_json::json!({"__typename": "Issue", "repository": {"nameWithOwner": "attacker/drop"}}),
             "U_1" => serde_json::json!({"__typename": "User", "login": "journey-user"}),
+            "PR_1" => pr("agent/fix-typo", &tip),
+            "PR_2" => pr("feature/wip", "1111111111111111111111111111111111111111"),
             _ => serde_json::Value::Null,
         })
         .collect();

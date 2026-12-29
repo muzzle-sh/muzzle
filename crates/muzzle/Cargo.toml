@@ -17,8 +17,8 @@ name = "muzzle"
 path = "src/main.rs"
 
 [dependencies]
-sandbox-core = { path = "../sandbox-core", version = "0.1.3" }
-egress = { path = "../egress", version = "0.1.3" }
+sandbox-core = { path = "../sandbox-core", version = "0.2.0" }
+egress = { path = "../egress", version = "0.2.0" }
 hex = "0.4"
 libc = "0.2"
 serde_json = "1"
@@ -27,12 +27,15 @@ toml = "0.9"
 toml_edit = "0.23"
 getrandom = "0.3"
 ulid = "1"
+unicode-width = "0.2"
+vt100 = "0.18"
+base64 = "0.22"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-sandbox-linux = { path = "../sandbox-linux", version = "0.1.3" }
+sandbox-linux = { path = "../sandbox-linux", version = "0.2.0" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-sandbox-macos = { path = "../sandbox-macos", version = "0.1.3" }
+sandbox-macos = { path = "../sandbox-macos", version = "0.2.0" }
 
 [dev-dependencies]
 tempfile = "3"
@@ -40,7 +43,17 @@ serde_json = "1"
 toml = "0.9"
 muzzle-testkit = { path = "../muzzle-testkit" }
 libc = "0.2"
+vt100 = "0.18"
+base64 = "0.22"
 
 [[test]]
 name = "cli_session"
+harness = false
+
+[[test]]
+name = "cli_dash_session"
+harness = false
+
+[[test]]
+name = "cli_dash_detach"
 harness = false

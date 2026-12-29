@@ -585,3 +585,41 @@ fn ca_003_rotate() {
         );
     }
 }
+
+// Parallel agents on a fresh machine: every session uses the one CA on disk, and that CA's key.
+// @spec EGR-CA-004
+#[test]
+fn ca_004_simultaneous_first_starts_share_one_ca() {
+    for _round in 0..5 {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().to_path_buf();
+        let n = 16;
+        let gate = Arc::new(std::sync::Barrier::new(n));
+        let fps: Vec<String> = (0..n)
+            .map(|_| {
+                let (dir, gate) = (dir.clone(), gate.clone());
+                std::thread::spawn(move || {
+                    gate.wait();
+                    ca(&dir).fingerprint()
+                })
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .collect();
+        assert_eq!(fps.len(), n);
+        let on_disk = fs::read(dir.join("ca/ca.der")).unwrap();
+        let disk_fp = trust::sha256_hex(&on_disk);
+        for fp in &fps {
+            assert_eq!(fp, &disk_fp, "a session signs with a CA that isn't on disk");
+        }
+        // The key on disk is that certificate's key.
+        let key =
+            rcgen::KeyPair::from_pem(&fs::read_to_string(dir.join("ca/ca.key")).unwrap()).unwrap();
+        let (_, x) = X509Certificate::from_der(&on_disk).unwrap();
+        assert_eq!(
+            key.public_key_raw(),
+            x.public_key().subject_public_key.data.as_ref()
+        );
+    }
+}

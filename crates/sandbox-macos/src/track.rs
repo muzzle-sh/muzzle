@@ -50,6 +50,8 @@ const SOCKET_FDINFO_SIZE: usize = 792;
 const OFF_SOI_KIND: usize = 256;
 const OFF_TCP_STATE: usize = 344;
 const OFF_LPORT: usize = 268;
+/// `insi_fport`, just before `insi_lport` in `in_sockinfo`.
+const OFF_FPORT: usize = 264;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -155,6 +157,22 @@ fn child_pids(pid: Pid) -> Vec<Pid> {
 
 /// TCP ports `pid` is listening on.
 fn listening_ports(pid: Pid) -> Vec<u16> {
+    tcp_sockets(pid)
+        .into_iter()
+        .filter(|s| s.state == TSI_S_LISTEN)
+        .map(|s| s.lport)
+        .collect()
+}
+
+/// A TCP socket `pid` holds: its state and ports (host order).
+struct TcpSock {
+    state: i32,
+    lport: u16,
+    fport: u16,
+}
+
+/// The TCP sockets `pid` holds, read now.
+fn tcp_sockets(pid: Pid) -> Vec<TcpSock> {
     let sz = std::mem::size_of::<libc::proc_fdinfo>();
     let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
     if n <= 0 {
@@ -174,7 +192,7 @@ fn listening_ports(pid: Pid) -> Vec<u16> {
         return vec![];
     }
     fds.truncate(got as usize / sz);
-    let mut ports = vec![];
+    let mut socks = vec![];
     let mut buf = vec![0u8; SOCKET_FDINFO_SIZE];
     for f in fds
         .iter()
@@ -193,11 +211,30 @@ fn listening_ports(pid: Pid) -> Vec<u16> {
             continue;
         }
         let rd = |off: usize| i32::from_ne_bytes(buf[off..off + 4].try_into().unwrap());
-        if rd(OFF_SOI_KIND) == SOCKINFO_TCP && rd(OFF_TCP_STATE) == TSI_S_LISTEN {
-            ports.push(u16::from_be(rd(OFF_LPORT) as u16));
+        if rd(OFF_SOI_KIND) == SOCKINFO_TCP {
+            socks.push(TcpSock {
+                state: rd(OFF_TCP_STATE),
+                lport: u16::from_be(rd(OFF_LPORT) as u16),
+                fport: u16::from_be(rd(OFF_FPORT) as u16),
+            });
         }
     }
-    ports
+    socks
+}
+
+/// `pid` is inside this slot's sandbox and started at or after `since_us`: not a survivor of
+/// an earlier session in the same slot, which the slot marker can't tell apart.
+fn in_session(pid: Pid, marker: &Path, since_us: u64) -> bool {
+    info(pid).is_some_and(|i| i.start_us >= since_us) && slot_marked(pid, marker)
+}
+
+/// `hit` for the tracked processes first, then for every other process.
+fn any_pid(hint: &[Pid], hit: impl Fn(Pid) -> bool) -> bool {
+    hint.iter().any(|p| hit(*p))
+        || all_pids()
+            .into_iter()
+            .filter(|p| !hint.contains(p))
+            .any(hit)
 }
 
 // --- sandbox_check --------------------------------------------------------------------------
@@ -247,17 +284,39 @@ pub fn slot_marked(pid: Pid, marker: &Path) -> bool {
     may_read(pid, &m) && !may_read(pid, &control)
 }
 
-/// Whether a process inside the slot's sandbox is listening on TCP `port` now (MAC-NET-006).
-/// `hint` (the tracked processes) is scanned first; all processes after, so a server forked a
-/// moment ago is not missed. Membership is `sandbox_check`'s answer, not the hint's.
+/// Whether a process inside the slot's sandbox, started at or after `since_us` (µs since the
+/// epoch), is listening on TCP `port` now (MAC-NET-006). `hint` (the tracked processes) is
+/// scanned first; all processes after, so a server forked a moment ago is not missed.
+/// Membership is `sandbox_check`'s answer, not the hint's.
 // @spec MAC-NET-006
-pub fn session_listens(port: u16, hint: &[Pid], marker: &Path) -> bool {
-    let hit = |pid: Pid| listening_ports(pid).contains(&port) && slot_marked(pid, marker);
-    hint.iter().any(|p| hit(*p))
-        || all_pids()
-            .into_iter()
-            .filter(|p| !hint.contains(p))
-            .any(hit)
+pub fn session_listens(port: u16, hint: &[Pid], marker: &Path, since_us: u64) -> bool {
+    any_pid(hint, |pid| {
+        listening_ports(pid).contains(&port) && in_session(pid, marker, since_us)
+    })
+}
+
+/// Whether a process inside the slot's sandbox, started at or after `since_us`, holds a TCP
+/// socket from local port `peer_port` to foreign port `proxy_port` now: the client end of a
+/// proxy connection (MAC-NET-008). Tracked processes (`hint`) first, then all.
+// @spec MAC-NET-008
+pub fn session_connected(
+    peer_port: u16,
+    proxy_port: u16,
+    hint: &[Pid],
+    marker: &Path,
+    since_us: u64,
+) -> bool {
+    any_pid(hint, |pid| {
+        tcp_sockets(pid)
+            .iter()
+            .any(|s| s.lport == peer_port && s.fport == proxy_port)
+            && in_session(pid, marker, since_us)
+    })
+}
+
+/// µs since the epoch, the unit of process start times here.
+pub fn epoch_us(t: SystemTime) -> u64 {
+    us_since_epoch(t)
 }
 
 /// A process's start time, µs since the epoch (`PROC_PIDTBSDINFO`).
@@ -503,6 +562,10 @@ impl MacTracker {
             self.sample_ledger();
         }
         Ok(())
+    }
+    /// Time left until [`MacTracker::poll`] takes the next periodic ledger sample.
+    pub fn until_sample(&self) -> std::time::Duration {
+        LEDGER_INTERVAL.saturating_sub(self.last_sample.elapsed())
     }
     /// Tracked, live pids.
     pub fn tracked(&self) -> Vec<Pid> {

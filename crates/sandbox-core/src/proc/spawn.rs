@@ -210,7 +210,7 @@ fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
 }
 
 /// Fork and exec the agent (PROC-SPAWN-002…008, PROC-SPAWN-011).
-// @spec PROC-SPAWN-002, PROC-SPAWN-003, PROC-SPAWN-004, PROC-SPAWN-005, PROC-SPAWN-006, PROC-SPAWN-007, PROC-SPAWN-008, PROC-SPAWN-011
+// @spec PROC-SPAWN-013, PROC-SPAWN-002, PROC-SPAWN-003, PROC-SPAWN-004, PROC-SPAWN-005, PROC-SPAWN-006, PROC-SPAWN-007, PROC-SPAWN-008, PROC-SPAWN-011
 pub fn spawn(
     cmd: &Command,
     opts: SpawnOptions,
@@ -259,6 +259,14 @@ pub fn spawn(
     }
     let cfd = child.as_raw_fd();
     let sandbox_ref: &dyn ChildSandbox = sandbox;
+    // The agent's open-file limit: the soft limit muzzle started with, the hard limit as is
+    // (PROC-SPAWN-013). Built before fork; the child makes one setrlimit call.
+    let nofile = super::limits::original_soft().map(|soft| {
+        let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) };
+        r.rlim_cur = soft.min(r.rlim_max);
+        r
+    });
 
     let pid = unsafe { libc::fork() };
     if pid < 0 {
@@ -274,6 +282,9 @@ pub fn spawn(
                 if s != libc::SIGKILL && s != libc::SIGSTOP {
                     libc::sigaction(s, &dfl, std::ptr::null_mut());
                 }
+            }
+            if let Some(r) = &nofile {
+                libc::setrlimit(libc::RLIMIT_NOFILE, r);
             }
             if libc::setsid() < 0 {
                 child_fail(cfd, STAGE_SETUP, errno());

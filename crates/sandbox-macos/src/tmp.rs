@@ -3,8 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// More entries than this and `/tmp` stays sealed: the profile would grow without bound.
-pub const MAX_ENTRIES: usize = 4096;
+pub use crate::profile::MAX_ENTRIES;
 
 /// The top-level entries of `/private/tmp`, or `None` when they can't be listed or there are
 /// more than [`MAX_ENTRIES`].
@@ -13,16 +12,25 @@ pub fn existing() -> Option<Vec<PathBuf>> {
     entries(Path::new("/private/tmp"))
 }
 
+/// The top-level entries of `dir` (the Darwin per-user temp dir, MAC-FS-009), or `None` when
+/// they can't be listed or there are more than [`MAX_ENTRIES`].
+// @spec MAC-FS-009
+pub fn existing_in(dir: &Path) -> Option<Vec<PathBuf>> {
+    entries(dir)
+}
+
 fn entries(dir: &Path) -> Option<Vec<PathBuf>> {
-    let mut out = vec![];
+    let mut names = vec![];
     for e in std::fs::read_dir(dir).ok()? {
-        out.push(dir.join(e.ok()?.file_name()));
-        if out.len() > MAX_ENTRIES {
+        names.push(e.ok()?.file_name());
+        if names.len() > MAX_ENTRIES {
             return None;
         }
     }
-    out.sort();
-    Some(out)
+    // Sort the names as bytes: sorting the joined paths compares them component by component,
+    // which cost ~3.5 ms for 4096 entries (MAC-PERF-002). Same order for one-component names.
+    names.sort_unstable();
+    Some(names.into_iter().map(|n| dir.join(n)).collect())
 }
 
 #[cfg(test)]

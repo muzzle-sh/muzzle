@@ -269,6 +269,12 @@ impl Relay {
     /// Wait up to `timeout` and move whatever data is ready in both directions.
     // @spec PROC-PTY-004
     pub fn pump(&mut self, timeout: Duration) -> io::Result<RelayEvent> {
+        self.pump_with(timeout, &[])
+    }
+
+    /// [`Relay::pump`] that also returns as soon as any of `extra` turns readable, without
+    /// reading it, so the caller can wait on its own event sources alongside the relay.
+    pub fn pump_with(&mut self, timeout: Duration, extra: &[RawFd]) -> io::Result<RelayEvent> {
         if self.hung_up {
             return Ok(RelayEvent::Hangup);
         }
@@ -281,10 +287,11 @@ impl Relay {
         if read_input {
             fds.push(self.input);
         }
-        if fds.is_empty() {
+        if fds.is_empty() && extra.is_empty() {
             std::thread::sleep(timeout);
             return Ok(RelayEvent::Progress);
         }
+        fds.extend_from_slice(extra);
         let ready = poll_in(&fds, timeout)?;
         let mut i = 0;
         if read_master {

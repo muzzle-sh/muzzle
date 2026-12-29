@@ -23,7 +23,7 @@ use sandbox_core::gate::engine::{
     Cancel, Gate, GateConfig, GateHooks, NetDescriptor, Overlay, PersistRefusal, Verdict,
 };
 use sandbox_core::gate::guard::{Guard, GuardHooks, WatchMode};
-use sandbox_core::gate::{self, Facts, GateRule, PushKind};
+use sandbox_core::gate::{self, Facts, GateRule};
 use sandbox_core::http::{Request, Transport};
 use sandbox_core::policy::domain::DomainPattern;
 use sandbox_core::policy::persist::{PersistError, PolicyWriter, dir_id};
@@ -34,7 +34,7 @@ use sandbox_core::policy::{
 use sandbox_core::proc::exit::AgentOutcome;
 use sandbox_core::proc::lifecycle::{self, ShutdownConfig, ShutdownHooks, Tracker};
 use sandbox_core::proc::pty::{self, Relay, RelayEvent, TerminalGuard};
-use sandbox_core::proc::signals::{self, SignalAction, SignalWaiter};
+use sandbox_core::proc::signals::{self, SignalAction, SignalWaiter, Waker};
 use sandbox_core::proc::spawn::{self, ChildStage, Command, SpawnError, SpawnOptions};
 use sandbox_core::spec::SandboxSpec;
 
@@ -312,6 +312,8 @@ struct Audit {
     handle: AuditHandle,
     counts: Arc<Counts>,
     t0: Instant,
+    /// The control socket, for the dash's feed and status (DASH-STAT-001).
+    dash: Arc<crate::dashlink::DashLink>,
 }
 
 impl Audit {
@@ -320,6 +322,7 @@ impl Audit {
             ev.ev_ns = now_ns(self.t0);
         }
         self.counts.observe(&ev);
+        self.dash.observe(&ev);
         self.handle.send(ev).is_ok()
     }
 }
@@ -398,6 +401,9 @@ impl Reviewer for TerminalReviewer {
     }
 }
 
+/// The supervise loop's fallback wake-up when nothing happens: every event it handles wakes it.
+const IDLE_WAIT: Duration = Duration::from_secs(1);
+
 /// Requests from GATE's prompt thread to the relay on the main thread.
 enum OverlayReq {
     Open,
@@ -415,6 +421,8 @@ type OverlayCall = (OverlayReq, Sender<Option<Vec<u8>>>);
 /// GATE's overlay over the pty relay: each call is carried out by the main loop.
 struct OverlayBridge {
     tx: Mutex<Sender<OverlayCall>>,
+    /// Wakes the supervise loop, which carries out the call.
+    waker: Option<Waker>,
 }
 
 impl OverlayBridge {
@@ -428,6 +436,9 @@ impl OverlayBridge {
             .is_err()
         {
             return None;
+        }
+        if let Some(w) = &self.waker {
+            w.wake();
         }
         rrx.recv().ok().flatten()
     }
@@ -487,6 +498,14 @@ struct Hub {
     nodes: std::sync::OnceLock<NodeLookup>,
     /// Node owners already looked up this session.
     node_owners: Mutex<std::collections::HashMap<String, crate::ghnodes::Owner>>,
+    /// What this session last pushed to each ref of the project's repositories (GATE-PUSH-014).
+    ledger: Arc<Mutex<gate::push::PushLedger>>,
+    /// The effective git hosts (GATE-BI-002).
+    git_hosts: Vec<sandbox_core::policy::DomainPattern>,
+    /// The CI paths in effect (GATE-PUSH-023).
+    ci_paths: Vec<String>,
+    /// The protected refs each repository last advertised (GATE-PUSH-025).
+    adverts: Arc<Mutex<gate::ci::AdvertBook>>,
 }
 
 /// How muzzle reaches its own proxy for a node lookup.
@@ -510,65 +529,62 @@ impl Hub {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    fn facts(&self, req: &Request) -> Facts {
+    fn facts(&self, req: &Request) -> (Facts, Option<gate::ci::PushTarget>) {
         let graphql = gate::graphql::classify_request(req);
-        let mut push = vec![];
-        if req.method.eq_ignore_ascii_case("POST")
-            && req
-                .target
-                .split('?')
-                .next()
-                .unwrap_or("")
-                .ends_with("/git-receive-pack")
-        {
-            // Unreadable: every class but `protected_rewrite`, so it asks rather than refuses.
-            // @spec GATE-PUSH-004
-            let all = vec![
-                PushKind::Delete,
-                PushKind::ProtectedRef,
-                PushKind::NonFastForward,
-            ];
-            push = match &req.body_prefix {
-                Some(b) if !b.undecodable => match gate::push::parse_commands(&b.bytes, b.complete)
-                {
-                    Ok(cmds) => gate::push::classify(
-                        &cmds,
-                        &self.gitdir,
-                        &self.protected_refs,
-                        Default::default(),
-                    ),
-                    Err(_) => all,
+        // @spec GATE-PUSH-004, GATE-PUSH-011, GATE-PUSH-022, GATE-GQL-007, GATE-BI-004
+        let pf = {
+            let ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
+            let adverts = self.adverts.lock().unwrap_or_else(|e| e.into_inner());
+            gate::ci::request_facts(
+                req,
+                &gate::ci::PushContext {
+                    gitdir: &self.gitdir,
+                    protected: &self.protected_refs,
+                    remotes: &self.remotes,
+                    push_repos: &self.push_repos,
+                    ci_paths: &self.ci_paths,
+                    ledger: &ledger,
+                    adverts: &adverts,
+                    limits: Default::default(),
                 },
-                _ => all,
-            };
-            // @spec GATE-PUSH-011
-            match gate::push::repo_from_request(&req.host, req.port, req.path()) {
-                Some(r) if !gate::push::is_foreign(&r, &self.remotes, &self.push_repos) => {}
-                _ => push.push(PushKind::ForeignRepo),
-            }
-        }
-        // A GitHub REST write names its repository in the path (GATE-GQL-007).
-        // @spec GATE-GQL-007
-        if req.host == "api.github.com"
-            && ["POST", "PATCH", "PUT"]
-                .iter()
-                .any(|m| req.method.eq_ignore_ascii_case(m))
-            && let Some(r) = gate::push::repo_from_api_path(req.path())
-            && gate::push::is_foreign(&r, &self.remotes, &self.push_repos)
-        {
-            push.push(PushKind::ForeignRepo);
-        }
-        // @spec GATE-GQL-004, GATE-GQL-005
+            )
+        };
+        let (push, ci, target) = (pf.kinds, pf.ci, pf.target);
+        // @spec GATE-GQL-004, GATE-GQL-005, GATE-GQL-008
         let routine = graphql == Some(gate::GraphqlOp::Mutation)
             && req.host == "api.github.com"
             && req.path() == "/graphql"
-            && gate::graphql::mutation_refs(req)
-                .is_some_and(|m| gate::graphql::is_routine(&m.fields) && self.on_project(&m.ids));
-        Facts {
-            graphql,
-            push,
-            routine,
-        }
+            && gate::graphql::mutation_refs(req).is_some_and(|m| {
+                gate::graphql::is_routine(&m.fields)
+                    && self.on_project(&m.ids)
+                    && (!gate::graphql::merges(&m.fields) || self.own_pull_requests(&m.ids))
+            });
+        (
+            Facts {
+                graphql,
+                push,
+                routine,
+                ci,
+            },
+            target,
+        )
+    }
+
+    /// The IDs name at least one pull request, and every one is the session's own: its head is
+    /// what this session last pushed to that branch. Always a fresh lookup: the head moves
+    /// (GATE-GQL-008).
+    fn own_pull_requests(&self, ids: &[String]) -> bool {
+        let Some(heads) = self
+            .query_nodes(ids)
+            .and_then(|b| crate::ghnodes::pr_heads(&b, ids))
+        else {
+            return false;
+        };
+        let ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        !heads.is_empty()
+            && heads
+                .values()
+                .all(|h| gate::push::own_pull_request(h, &self.remotes, &self.push_repos, &ledger))
     }
 
     /// Every ID is the project's repository or something in one, or a user or team; at least
@@ -617,6 +633,11 @@ impl Hub {
         &self,
         ids: &[String],
     ) -> Option<std::collections::HashMap<String, crate::ghnodes::Owner>> {
+        crate::ghnodes::parse(&self.query_nodes(ids)?, ids)
+    }
+
+    /// GitHub's answer to the nodes query for `ids`, if it answered `200`.
+    fn query_nodes(&self, ids: &[String]) -> Option<Vec<u8>> {
         let n = self.nodes.get()?;
         let req = egress::selfreq::SelfRequest {
             host: "api.github.com",
@@ -649,7 +670,7 @@ impl Hub {
             pp.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
         }
         match out {
-            Ok((200, body)) => crate::ghnodes::parse(&body, ids),
+            Ok((200, body)) => Some(body),
             _ => None,
         }
     }
@@ -675,14 +696,35 @@ impl ProxyHooks for Hub {
         }
     }
     fn request(&self, req: &mut Request, transport: Transport) -> Verdict {
+        self.request_refs(req, transport).0
+    }
+    fn request_observed(
+        &self,
+        req: &mut Request,
+        transport: Transport,
+    ) -> (Verdict, Option<Box<dyn egress::observe::ResponseObserver>>) {
+        let (v, o, _) = self.request_refs(req, transport);
+        (v, o)
+    }
+    /// An allowed push to one of the project's repositories is recorded from the host's
+    /// answer, not when it is forwarded (GATE-PUSH-014).
+    // @spec GATE-PUSH-014
+    // An advertisement read is recorded the same way (GATE-PUSH-025); a refused CI push names
+    // its CI change in the ref's `ng` line (GATE-MSG-003), or the fetch hint (GATE-MSG-004).
+    fn request_refs(&self, req: &mut Request, transport: Transport) -> egress::proxy::Decided {
         let (Some(g), Some(b)) = (self.gate(), self.broker()) else {
-            return Verdict::Deny {
-                reason: "shutting_down".into(),
-                body: "muzzle: the session is ending".into(),
-            };
+            return (
+                Verdict::Deny {
+                    reason: "shutting_down".into(),
+                    body: "muzzle: the session is ending".into(),
+                },
+                None,
+                vec![],
+            );
         };
-        let facts = self.facts(req);
-        gate::pipeline::evaluate(
+        let (facts, target) = self.facts(req);
+        let advert = gate::ci::advert_target(req, &self.git_hosts);
+        let v = gate::pipeline::evaluate(
             &b,
             &g,
             req,
@@ -690,7 +732,42 @@ impl ProxyHooks for Hub {
             &facts,
             &self.cancel,
             self.degraded.load(Ordering::SeqCst),
-        )
+        );
+        let observer = match (&v, target, req.body_prefix.as_ref()) {
+            (Verdict::Allow(_), Some(t), Some(body)) if !t.foreign => {
+                Some(Box::new(crate::pushobs::PushObserver::new(
+                    self.ledger.clone(),
+                    t.repo,
+                    t.commands,
+                    &body.bytes,
+                ))
+                    as Box<dyn egress::observe::ResponseObserver>)
+            }
+            // @spec GATE-PUSH-025
+            (Verdict::Allow(_), _, _) if advert.is_some() => {
+                Some(Box::new(crate::advertobs::AdvertObserver::new(
+                    self.adverts.clone(),
+                    advert.expect("an advertisement target"),
+                    &self.protected_refs,
+                ))
+                    as Box<dyn egress::observe::ResponseObserver>)
+            }
+            // A model request is in flight until its response ends (DASH-STAT-002).
+            (Verdict::Allow(_), _, _) => self
+                .audit
+                .dash
+                .model_request(&req.host)
+                .map(|o| Box::new(o) as Box<dyn egress::observe::ResponseObserver>),
+            _ => None,
+        };
+        // The refused refs' `ng` actions: the fetch hint for `ci_base_not_fetched`, else the CI
+        // ones (GATE-MSG-003, GATE-MSG-004).
+        let reason = match &v {
+            Verdict::Deny { reason, .. } => reason.as_str(),
+            _ => "",
+        };
+        let ref_actions = gate::ci::ng_overrides(facts.ci.as_ref(), reason);
+        (v, observer, ref_actions)
     }
     fn scrubber(&self, host: &str) -> Option<egress::proxy::Scrubber> {
         let b = self.broker()?;
@@ -821,6 +898,9 @@ struct SessionLoopback {
     /// The tracked processes, refreshed by the supervision loop: scanned first.
     #[cfg(target_os = "macos")]
     tracked: Mutex<Vec<sandbox_core::proc::Pid>>,
+    /// Processes that started before this, µs since the epoch, belong to an earlier session.
+    #[cfg(target_os = "macos")]
+    since_us: u64,
 }
 impl egress::proxy::Loopback for SessionLoopback {
     fn listed(&self, port: u16) -> bool {
@@ -836,8 +916,25 @@ impl egress::proxy::Loopback for SessionLoopback {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            sandbox_macos::track::session_listens(port, &hint, &self.marker)
+            sandbox_macos::track::session_listens(port, &hint, &self.marker, self.since_us)
         }
+    }
+    /// The client end of a proxy connection is a session process (MAC-NET-008). Linux never
+    /// asks: its published peer ports already say so (EGR-AUTH-007).
+    #[cfg(target_os = "macos")]
+    fn peer_in_session(&self, peer: std::net::SocketAddr, proxy: std::net::SocketAddr) -> bool {
+        let hint = self
+            .tracked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        sandbox_macos::track::session_connected(
+            peer.port(),
+            proxy.port(),
+            &hint,
+            &self.marker,
+            self.since_us,
+        )
     }
 }
 
@@ -1000,7 +1097,63 @@ fn first_run(
 }
 
 /// Run a session (see [`crate::run::session`]).
-pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
+/// The one-line reason a session stops when its guard can't start (GATE-GRD-025).
+pub fn guard_start_error(e: &std::io::Error) -> String {
+    let cause: String = e
+        .to_string()
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    match e.raw_os_error() {
+        Some(libc::EMFILE) | Some(libc::ENFILE) => format!(
+            "the project guard can't start: {cause}; raise the open-file limit (ulimit -n) and run again"
+        ),
+        _ => format!("the project guard can't start: {cause}"),
+    }
+}
+
+/// Where the macOS sandbox's start-up warnings go (MAC-SLOT-004, MAC-CACHE-004).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SandboxWarnings {
+    /// Printed as warning notices.
+    pub print: Vec<String>,
+    /// Recorded in `sandbox.applied`.
+    pub record: Vec<String>,
+}
+
+/// The slot fallback's warning is only recorded: past 16 sessions every start would print it,
+/// and it costs about 5 ms. Profile-preparation warnings (the private API missing) are printed
+/// and recorded.
+// @spec MAC-SLOT-004, MAC-CACHE-004
+pub fn sandbox_warnings(slot: Option<&str>, prepare: &[String]) -> SandboxWarnings {
+    let prepare: Vec<String> = prepare
+        .iter()
+        .map(|w| w.trim_start_matches("muzzle: ").to_string())
+        .collect();
+    SandboxWarnings {
+        print: prepare.clone(),
+        record: slot
+            .map(str::to_string)
+            .into_iter()
+            .chain(prepare)
+            .collect(),
+    }
+}
+
+pub fn run(args: RunArgs, mut env: SessionEnv) -> i32 {
+    // A detached session's supervisor: its stderr is kept for the report to the calling
+    // process, which it gets by whatever path the session returns (DASH-DET-002, -003).
+    // @spec DASH-DET-003, PROC-EXIT-006
+    if let Some(fd) = args.supervisor_fd {
+        env.stderr = Box::new(crate::detach::supervise(fd));
+        let code = run_session(args, env);
+        crate::detach::report_end(code);
+        return 0;
+    }
+    run_session(args, env)
+}
+
+fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
     // Start the audit clock at the session's wall-clock start, so every producer's `ev_ns`
     // shares one base.
     let _ = sandbox_core::audit::time::now_ns();
@@ -1020,6 +1173,28 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         let _ = e.flush();
     };
 
+    let detached = args.supervisor_fd.is_some();
+    let caller = args.detach && !detached;
+    // @spec CLI-CMD-008
+    if caller
+        && let Some(fd) = args.report_fd
+        && !crate::detach::writable_fd(fd)
+    {
+        eprint(&format!(
+            "muzzle: --report-fd {fd} isn't a file descriptor open for writing\nusage: {}\n",
+            crate::args::usage_line("run")
+        ));
+        return 2;
+    }
+    // A detached session never passes through: it would leave the sandbox (CLI-NEST-005).
+    // @spec CLI-NEST-005
+    if caller && nest::session_id(&snapshot).is_some() {
+        eprint(&crate::run::abort_line(&Abort {
+            reason: "nested_session".into(),
+            message: "muzzle run --detach can't start inside a muzzle session: nested sessions run in their parent's sandbox and can't outlive it".into(),
+        }));
+        return exit::PRESPAWN;
+    }
     // Nested session: pass through when proven inside a sandbox, refuse otherwise (CLI-NEST).
     if let Some(id) = nest::session_id(&snapshot) {
         let state_dir = sandbox_core::policy::Locations::resolve(&home, &snapshot).state_dir;
@@ -1035,21 +1210,32 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     }
     // First run: Claude sign-in and certificate trust, asked before any signal is blocked so
     // `claude setup-token` and `security` run normally (CLI-SETUP).
-    first_run(&args, &home, &snapshot, &cwd, terminal.as_ref(), &eprint);
+    if !detached {
+        first_run(&args, &home, &snapshot, &cwd, terminal.as_ref(), &eprint);
+    }
+    // Raise the open-file limit before any thread exists; the agent gets the original back
+    // (PROC-SPAWN-012, PROC-SPAWN-013).
+    sandbox_core::proc::limits::raise_nofile();
     // Block signals before any thread exists (PROC-SPAWN-001).
     if let Err(e) = signals::block_supervisor_signals() {
         eprint(&format!("muzzle: cannot block signals: {e}\n"));
         return exit::PRESPAWN;
     }
-    // The loopback and /tmp snapshots (MAC-NET-007, MAC-FS-008), taken on a thread while the
-    // rest of setup runs, before anything of the session exists.
+    // The loopback, /tmp and per-user temp dir snapshots (MAC-NET-007, MAC-FS-008, MAC-FS-009),
+    // taken on a thread while the rest of setup runs, before anything of the session exists.
+    // @spec MAC-FS-009
     #[cfg(target_os = "macos")]
-    let snapshots = std::thread::spawn(|| {
-        (
-            sandbox_macos::loopback::closed_ports().ok(),
-            sandbox_macos::tmp::existing(),
-        )
-    });
+    let snapshots = {
+        let state_dir = Locations::resolve(&home, &snapshot).state_dir;
+        std::thread::spawn(move || {
+            (
+                sandbox_macos::loopback::closed_ports().ok(),
+                sandbox_macos::tmp::existing(),
+                sandbox_macos::profile::user_temp_cached(&state_dir)
+                    .and_then(|t| sandbox_macos::tmp::existing_in(&t)),
+            )
+        })
+    };
     let interactive = interactive::interactive(terminal.as_ref(), args.non_interactive);
     let session_id = ulid::Ulid::new().to_string();
     let sigil = match crate::random::sigil_from(crate::random::os_random) {
@@ -1288,6 +1474,19 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             );
         }
     };
+    // `--detach`: every step that may ask or abort has run here; the supervisor does the rest,
+    // pinned to the policy accepted here (DASH-DET-001). This process registers nothing and
+    // starts no audit log.
+    if caller {
+        #[cfg(target_os = "linux")]
+        let _ = std::fs::remove_dir(&tmp_dir);
+        #[cfg(target_os = "macos")]
+        {
+            claim.empty_tmp();
+            drop(claim);
+        }
+        return crate::detach::launch(&args, policy.project_sha256, &snapshot, &cwd, &eprint);
+    }
     let pass: Vec<String> = policy.env_pass.iter().map(|r| r.value.clone()).collect();
     let plan = cred::env::plan(&snapshot, &creds, &key, &pass);
     // SAFETY: no thread exists yet (CLI-RUN-002); nothing else reads the environment.
@@ -1338,6 +1537,13 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         handle,
         counts: counts.clone(),
         t0,
+        dash: crate::dashlink::DashLink::new(crate::control::model_hosts(
+            policy
+                .presets
+                .iter()
+                .map(String::as_str)
+                .find(|p| matches!(*p, "claude-code" | "codex")),
+        )),
     };
     let seal_abort = |st: &mut AuditState, reason: AbortReason, message: String| -> i32 {
         eprint(&crate::run::abort_line(&Abort {
@@ -1378,7 +1584,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         broker: Mutex::new(None),
         cancel: Cancel::default(),
         degraded: AtomicBool::new(false),
-        gitdir: root.join(".git"),
+        // A linked worktree's objects live in its common dir (GATE-PUSH-007).
+        gitdir: gate::guard::resolve_set(&root, &[])
+            .gitdir
+            .unwrap_or_else(|| root.join(".git")),
         protected_refs: gate::protected_refs(&policy),
         remotes: gate::guard::project_remotes(&root)
             .iter()
@@ -1391,6 +1600,16 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         preset_hint: preset_hint.clone(),
         nodes: Default::default(),
         node_owners: Default::default(),
+        ledger: Default::default(),
+        git_hosts: gate::git_hosts(&policy),
+        ci_paths: gate::ci::ci_paths(
+            &policy
+                .ci_paths
+                .iter()
+                .map(|r| r.value.clone())
+                .collect::<Vec<_>>(),
+        ),
+        adverts: Default::default(),
     });
 
     // CA and trust files, before the sandbox so the trust dir grant exists (EGR-TRUST).
@@ -1473,8 +1692,103 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 );
             }
         }
+    } else if detached {
+        // A supervisor-owned pty with default attributes (PROC-PTY-009).
+        match pty::open_pty(None) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                return seal_abort(
+                    &mut audit_state,
+                    AbortReason::SinkOpenFailed,
+                    format!("cannot open a pty: {e}"),
+                );
+            }
+        }
     } else {
         None
+    };
+    // An interactive session's pty, on the developer's terminal.
+    let terminal_pty = pty_pair.is_some() && !detached;
+    // @spec PROC-PTY-009, PROC-PTY-010
+    let detached_pty = match (&pty_pair, detached) {
+        (Some(p), true) => match crate::detach::dup(p.master.as_raw_fd()) {
+            Ok(m) => Some(crate::detach::DetachedPty::start(
+                m,
+                sandbox_core::dash::screen::clamp_size(
+                    args.pty_size.unwrap_or(crate::detach::DEFAULT_SIZE).0,
+                    args.pty_size.unwrap_or(crate::detach::DEFAULT_SIZE).1,
+                ),
+                audit.dash.clone(),
+            )),
+            Err(e) => {
+                return seal_abort(
+                    &mut audit_state,
+                    AbortReason::SinkOpenFailed,
+                    format!("cannot open a pty: {e}"),
+                );
+            }
+        },
+        _ => None,
+    };
+    // The control socket for `muzzle dash`, bound before spawn (DASH-REG-001); without one the
+    // session runs and says why once (DASH-REG-003).
+    // Nothing of it reaches the agent: the listener and lock are close-on-exec and no path or
+    // token goes in its environment (DASH-SEC-006).
+    // @spec DASH-REG-001, DASH-REG-003, DASH-REG-004, DASH-SEC-006
+    let mut dash_deny: Vec<PathBuf> = vec![loc.state_dir.join("run")];
+    let dash_reg = {
+        let start_ns = start_wall
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let agent = Path::new(&args.command[0])
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let facts = sandbox_core::dash::proto::Facts {
+            session: session_id.clone(),
+            sigil: sigil.clone(),
+            name: args.name.clone().unwrap_or_default(),
+            desc: args.desc.clone().unwrap_or_default(),
+            project: root.to_string_lossy().into_owned(),
+            agent: sandbox_core::gate::ui::sanitize(&agent, usize::MAX),
+            argc: args.command.len().saturating_sub(1),
+            pid: std::process::id() as i32,
+            start_ns,
+            interactive: terminal_pty,
+            detached,
+        };
+        crate::dashlink::register(
+            &loc.state_dir,
+            snapshot.get("XDG_RUNTIME_DIR").map(PathBuf::from),
+            facts,
+        )
+    };
+    let dash_note = match &dash_reg {
+        Ok(_) => serde_json::Value::String("bound".into()),
+        Err(cause) => {
+            eprint(&format!(
+                "muzzle: warning: no control socket for muzzle dash: {cause}\n"
+            ));
+            serde_json::Value::String(format!("unavailable: {cause}"))
+        }
+    };
+    let (dash_listener, dash_facts, reg_guard) = match dash_reg {
+        Ok(r) => {
+            if let Some(n) = &r.fallback {
+                dash_deny.push(n.clone());
+            }
+            (
+                Some(r.listener),
+                Some(r.facts),
+                crate::dashlink::RegGuard(r.reg),
+            )
+        }
+        Err(_) => (
+            None,
+            None,
+            crate::dashlink::RegGuard(Arc::new(Mutex::new(None))),
+        ),
     };
     let mut spec = SandboxSpec::from_policy(
         &policy,
@@ -1482,10 +1796,24 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         tmp_dir.clone(),
         pty_pair.as_ref().map(|p| p.slave_path.clone()),
     );
+    // The run dirs: never readable or connectable from the sandbox (DASH-SEC-001).
+    // @spec DASH-SEC-001
+    for d in &dash_deny {
+        spec.deny_connect.push(d.clone());
+        if let Ok(c) = std::fs::canonicalize(d)
+            && c != *d
+        {
+            spec.deny_connect.push(c);
+        }
+    }
     spec.unsafe_no_kernel_sandbox = args.unsafe_no_kernel_sandbox;
     #[cfg(target_os = "macos")]
     {
-        (spec.loopback_closed, spec.tmp_existing) = snapshots.join().unwrap_or((None, None));
+        (
+            spec.loopback_closed,
+            spec.tmp_existing,
+            spec.user_temp_existing,
+        ) = snapshots.join().unwrap_or((None, None, None));
     }
     // A private /tmp where user namespaces work, unless a grant already covers /tmp.
     // @spec LNX-TMP-001
@@ -1513,6 +1841,23 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     {
         spec.read.push(j);
     }
+    // Toolchains found from PATH, read-only, secrets carved out.
+    // @spec CLI-TC-001, CLI-TC-003
+    {
+        let tc = crate::toolchains::Ctx::for_session(&loc, &root, Platform::host());
+        let roots = crate::toolchains::resolve(
+            &tc,
+            &snapshot,
+            Some(&loc.cache_dir.join("path-roots")),
+            &crate::toolchains::Limits::default(),
+            std::time::SystemTime::now(),
+        );
+        for g in roots.read_grants() {
+            if !spec.read.contains(&g) {
+                spec.read.push(g);
+            }
+        }
+    }
     // The muzzle binary itself, so nested runs pass through (CLI-NEST-004).
     if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize)
         && !spec.read.contains(&exe)
@@ -1533,6 +1878,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         marker: claim.marker().to_path_buf(),
         #[cfg(target_os = "macos")]
         tracked: Mutex::new(vec![]),
+        // Start times have µs resolution; the clock read before spawn may round up.
+        #[cfg(target_os = "macos")]
+        since_us: sandbox_macos::track::epoch_us(start_wall).saturating_sub(1_000),
     });
 
     #[cfg(target_os = "linux")]
@@ -1589,10 +1937,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             &profile.text,
         ) {
             Ok((prep, warnings)) => {
-                for w in warnings {
+                let routed = sandbox_warnings(claim.warning(), &warnings);
+                for w in routed.print {
                     notices.emit(Notice {
                         severity: Severity::Warning,
-                        text: w.trim_start_matches("muzzle: ").to_string(),
+                        text: w,
                         fix: None,
                     });
                 }
@@ -1601,7 +1950,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 let applied = sandbox_core::spec::Applied {
                     mechanisms: vec!["seatbelt".into()],
                     skipped,
-                    warnings: vec![],
+                    warnings: routed.record,
                     lost: det.lost.clone(),
                 };
                 (
@@ -1618,7 +1967,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             }
         }
     };
-    audit.send(applied.event(now_ns(t0)));
+    {
+        let mut ev = applied.event(now_ns(t0));
+        ev.data.insert("control_socket".into(), dash_note);
+        audit.send(ev);
+    }
 
     // Proxy.
     let (upstream, up_warnings) = egress::upstream::from_env(&snapshot);
@@ -1672,7 +2025,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 fix: None,
             });
         }
-        if pty_pair.is_some() {
+        if terminal_pty {
             for name in &prompting {
                 let _ = resolver.resolve_now(name);
             }
@@ -1681,24 +2034,113 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     let broker = Arc::new(Broker::new(creds.clone(), &key, resolver, hub.clone()));
     *hub.broker.lock().unwrap_or_else(|e| e.into_inner()) = Some(broker.clone());
     let unknown_deny = policy.network.unknown == Unknown::Deny;
+    // The supervise loop blocks on this: signals, and wake-ups from stop and overlay calls.
+    let mut waiter = SignalWaiter::new().ok();
+    let waker = waiter.as_ref().map(SignalWaiter::waker);
     let overlay_rx: Option<Receiver<OverlayCall>>;
-    let overlay: Arc<dyn Overlay> = if pty_pair.is_some() {
+    let overlay: Arc<dyn Overlay> = if terminal_pty {
         let (tx, rx) = channel();
         overlay_rx = Some(rx);
-        Arc::new(OverlayBridge { tx: Mutex::new(tx) })
+        Arc::new(OverlayBridge {
+            tx: Mutex::new(tx),
+            waker: waker.clone(),
+        })
+    } else if let Some(dp) = &detached_pty {
+        overlay_rx = None;
+        Arc::new(crate::detach::DetachedOverlay(dp.clone()))
     } else {
         overlay_rx = None;
         Arc::new(NoOverlay)
     };
     let gate_cfg = GateConfig {
-        interactive: pty_pair.is_some(),
+        interactive: terminal_pty,
         unknown_deny,
         prompt_timeout: Duration::from_secs(policy.prompt_timeout.unwrap_or(60) as u64),
         sigil: sigil.clone(),
+        dash_timeout: policy
+            .dash_prompt_timeout
+            .map_or(GateConfig::default().dash_timeout, |s| {
+                Duration::from_secs(s as u64)
+            }),
         ..GateConfig::default()
     };
     let gate_engine = Arc::new(Gate::new(rules, gate_cfg, overlay, hub.clone()));
+    if let Some(dp) = &detached_pty {
+        dp.set_gate(gate_engine.clone());
+    }
+    // `stop` from a client (DASH-STOP-001), seen by the supervise loop.
+    let stop_requested = Arc::new(AtomicBool::new(false));
+    let mut session_name = args.name.clone().unwrap_or_default();
     *hub.gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(gate_engine.clone());
+    // The control socket serves from here; the agent's pid is known after spawn.
+    let agent_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    if let (Some(l), Some(f)) = (dash_listener, dash_facts) {
+        let pids: Box<dyn Fn() -> Vec<i32> + Send + Sync> = {
+            let agent = agent_pid.clone();
+            #[cfg(target_os = "macos")]
+            let lb = loopback.clone();
+            Box::new(move || {
+                let p = agent.load(Ordering::Relaxed);
+                if p <= 0 {
+                    return vec![];
+                }
+                let mut v = vec![p];
+                #[cfg(target_os = "linux")]
+                v.extend(sandbox_linux::track::descendants_of(p));
+                #[cfg(target_os = "macos")]
+                v.extend(
+                    lb.tracked
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .filter(|q| **q != p),
+                );
+                v
+            })
+        };
+        let (a1, a2, a3) = (audit.clone(), audit.clone(), audit.clone());
+        let hooks = Arc::new(crate::dashlink::Hooks {
+            reg: reg_guard.0.clone(),
+            facts: Mutex::new(f.clone()),
+            audit: Box::new(move |ev| {
+                a1.send(ev);
+            }),
+            set_name: Box::new(move |n, d| a2.handle.set_name(n, d)),
+            degraded: Box::new(move || a3.handle.is_degraded()),
+            pids,
+            last: Mutex::new(vec![]),
+            agent: agent_pid.clone(),
+            stop: {
+                let (s, w) = (stop_requested.clone(), waker.clone());
+                Box::new(move |_pid| {
+                    s.store(true, Ordering::SeqCst);
+                    if let Some(w) = &w {
+                        w.wake();
+                    }
+                })
+            },
+            // @spec GATE-Q-012, CLI-INT-003
+            attach_changed: {
+                let g = gate_engine.clone();
+                Box::new(move |on| g.set_terminal(on))
+            },
+        });
+        session_name = f.name.clone();
+        audit.handle.set_name(&f.name, &f.desc);
+        // SAFETY: getuid has no failure mode.
+        let ctl = crate::control::Control::start(
+            l,
+            crate::control::ControlConfig::new(unsafe { libc::getuid() }, loc.state_dir.clone()),
+            gate_engine.clone(),
+            f,
+            Arc::new(crate::control::OsPeers),
+            hooks,
+        );
+        audit.dash.set(ctl);
+        if let Some(dp) = &detached_pty {
+            audit.dash.set_attach_port(dp.clone());
+        }
+    }
     let cfg = ProxyConfig {
         listen: Listen::Adopt(listener),
         token,
@@ -1752,13 +2194,14 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         hub.clone(),
     ) {
         Ok(g) => Some(g),
+        // Never unguarded: a hook the agent plants would run on the host (GATE-GRD-025).
+        // @spec GATE-GRD-025
         Err(e) => {
-            notices.emit(Notice {
-                severity: Severity::Warning,
-                text: format!("guard unavailable: {e}"),
-                fix: None,
-            });
-            None
+            return seal_abort(
+                &mut audit_state,
+                AbortReason::GuardUnavailable,
+                guard_start_error(&e),
+            );
         }
     };
 
@@ -1786,7 +2229,8 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 )
             })
             .collect(),
-        interactive,
+        // A detached session asks whenever a terminal is attached (CLI-INT-003).
+        interactive: interactive || detached,
         suggest_init: !has_file && preset_hint.is_none(),
     };
     eprint(&format!("{}\n", output::startup_line(&info, args.quiet)));
@@ -1840,19 +2284,62 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         .ok()
         .and_then(|h| h.join().ok())
         .unwrap_or_else(|| seed::tool_dirs(home.clone(), snapshot.clone(), tmp_dir.clone()));
-    contributions.extend(tool_dirs.into_iter().map(|(k, v)| (EnvSource::Cli, k, v)));
-    // @spec CLI-BASE-005, CLI-BASE-006
     contributions.extend(
-        seed::cache_env(
-            Platform::host(),
-            &home,
-            &loc.cache_home,
-            &tmp_dir,
-            &spec.write,
-        )
-        .into_iter()
-        .map(|(k, v)| (EnvSource::Cli, k, v)),
+        tool_dirs
+            .env
+            .into_iter()
+            .map(|(k, v)| (EnvSource::Cli, k, v)),
     );
+    // @spec CLI-BASE-016
+    for text in tool_dirs.notices {
+        notices.emit(Notice {
+            severity: Severity::Warning,
+            text,
+            fix: None,
+        });
+    }
+    // @spec CLI-BASE-005, CLI-BASE-006, CLI-BASE-007, CLI-BASE-008
+    let caches = seed::cache_env(
+        Platform::host(),
+        &home,
+        &loc.cache_home,
+        &loc.data_home,
+        &tmp_dir,
+        &spec.write,
+        &snapshot,
+        seed::same_device(&root, &tmp_dir),
+    );
+    // @spec CLI-BASE-020
+    let store_strip = seed::store_dir_strip(&caches, &snapshot);
+    if let Some((_, dir)) = caches.iter().find(|(k, _)| k == "CARGO_HOME")
+        && let Some(text) =
+            seed::cargo_home(&home, &seed::cargo_real(&home, &snapshot), Path::new(dir))
+    {
+        notices.emit(Notice {
+            severity: Severity::Warning,
+            text,
+            fix: None,
+        });
+    }
+    // The JVM, Maven and (when its home is the session's) Gradle reach the proxy
+    // (CLI-BASE-009..011). A file that can't be written costs only that tool's network access.
+    // @spec CLI-BASE-009, CLI-BASE-010, CLI-BASE-011
+    contributions.extend(
+        seed::java_env(Platform::host(), &tmp_dir, proxy_port, &snapshot)
+            .into_iter()
+            .map(|(k, v)| (EnvSource::Cli, k, v)),
+    );
+    let _ = seed::maven_settings(&tmp_dir, proxy_port, &token_value);
+    if let Some((_, g)) = caches.iter().find(|(k, _)| k == "GRADLE_USER_HOME") {
+        use std::os::unix::fs::DirBuilderExt;
+        let g = Path::new(g);
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(g);
+        let _ = seed::gradle_properties(g, proxy_port, &token_value);
+    }
+    contributions.extend(caches.into_iter().map(|(k, v)| (EnvSource::Cli, k, v)));
     if let Some(c) = &claude
         && let Some((k, v)) = &c.set_env
     {
@@ -1870,7 +2357,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let strip = |k: &OsStr| plan.remove.iter().any(|r| r == k) || removed.iter().any(|r| r == k);
+    let strip = |k: &OsStr| {
+        plan.remove.iter().any(|r| r == k)
+            || removed.iter().any(|r| r == k)
+            || store_strip.iter().any(|r| r == k)
+    };
     let agent_env = sandbox_core::proc::env::build_agent_env(&inherited, &strip, &contributions);
     let program = resolve_program(&args.command[0], &snapshot);
     let cmd = Command {
@@ -1888,8 +2379,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         cwd: Some(cstr(cwd.as_os_str().as_bytes())),
     };
 
-    // Spawn.
-    let terminal_guard = if pty_pair.is_some() {
+    // Spawn. A macOS session keeps the Mac from idle sleep until it ends (CLI-RUN-009).
+    // @spec CLI-RUN-009
+    #[cfg(target_os = "macos")]
+    let _awake = sandbox_macos::power::Awake::hold(&format!("muzzle session {session_id}"));
+    let terminal_guard = if terminal_pty {
         TerminalGuard::enter_raw(0).ok()
     } else {
         None
@@ -1903,7 +2397,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     let setup_ns = t0.elapsed().as_nanos() as u64;
     let spawned = spawn::spawn(&cmd, SpawnOptions { pty_slave: slave }, &mut sandbox);
     let pid = match spawned {
-        Ok(s) => s.pid,
+        Ok(s) => {
+            agent_pid.store(s.pid, Ordering::Relaxed);
+            s.pid
+        }
         Err(SpawnError::Child {
             stage: ChildStage::Exec,
             errno,
@@ -1943,6 +2440,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         }
     };
     notices.spawned();
+    // @spec DASH-DET-002
+    if detached {
+        crate::detach::report_spawned(&session_id, &session_name);
+    }
 
     // Deferred work: background trust rebuild, git-config conflict scan, ancestor-env scan.
     if trust_state == egress::trust::Startup::RebuildInBackground {
@@ -2019,13 +2520,43 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             );
         }
     };
-    let mut relay = master.map(|m| Relay::new(0, 1, m));
-    let mut waiter = SignalWaiter::new().ok();
+    // A detached session's master is read by its own threads (PROC-PTY-010).
+    let mut relay = master.filter(|_| terminal_pty).map(|m| Relay::new(0, 1, m));
+    let mut stopped = false;
     let mut paused = false;
+    // Tracker events wake the loop too (macOS: the tracker's kqueue); if they can't, it polls.
+    #[cfg(target_os = "macos")]
+    let watched = waiter
+        .as_ref()
+        .is_some_and(|w| w.watch_fd(tracker.fd()).is_ok());
+    #[cfg(target_os = "linux")]
+    let watched = true;
+    let wake_fds = waiter
+        .as_ref()
+        .map(SignalWaiter::poll_fds)
+        .unwrap_or_default();
     loop {
+        // Block until something happens: a signal (the agent's exit included, as SIGCHLD), a
+        // wake-up (stop, an overlay call), terminal I/O or a tracker event; the timeout is only a
+        // fallback, or the next ledger sample (PROC-TRACK-006).
+        let wait = if waiter.is_none() || !watched {
+            Duration::from_millis(10)
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                tracker.until_sample().min(IDLE_WAIT)
+            }
+            #[cfg(target_os = "linux")]
+            IDLE_WAIT
+        };
+        // Whether the signal wait below blocks: not after the relay already waited.
+        let mut block = relay.is_none();
         if let Some(r) = relay.as_mut() {
-            if let Ok(RelayEvent::InputEof) = r.pump(Duration::from_millis(10)) {
-                break;
+            match r.pump_with(wait, &wake_fds) {
+                Ok(RelayEvent::InputEof) => break,
+                // The master hung up: the relay returns at once from now on.
+                Ok(RelayEvent::Hangup) => block = true,
+                _ => {}
             }
             if let Some(rx) = &overlay_rx {
                 while let Ok((req, reply)) = rx.try_recv() {
@@ -2066,15 +2597,31 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = tracker.poll(Duration::from_millis(if relay.is_some() { 0 } else { 10 }));
+            let _ = tracker.poll(Duration::ZERO);
             *loopback.tracked.lock().unwrap_or_else(|e| e.into_inner()) = tracker.tracked();
         }
-        let sig = waiter.as_mut().and_then(|w| {
-            w.next(Duration::from_millis(if relay.is_some() { 0 } else { 10 }))
+        let sig = match waiter.as_mut() {
+            Some(w) => w
+                .next(if block { wait } else { Duration::ZERO })
                 .ok()
-                .flatten()
-        });
+                .flatten(),
+            None => {
+                if block {
+                    std::thread::sleep(wait);
+                }
+                None
+            }
+        };
         let mut stop = false;
+        // @spec DASH-STOP-001
+        if !stopped && stop_requested.load(Ordering::SeqCst) {
+            stopped = true;
+            tracker.signal_group(libc::SIGTERM);
+            stop = true;
+        }
+        // A detached session has no relay: its signals are handled as non-interactive,
+        // attached or not.
+        // @spec PROC-SIG-004
         if let Some(s) = sig {
             match signals::signal_action(s, pty_pair_present(&relay)) {
                 SignalAction::Forward => {
@@ -2144,17 +2691,42 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     }
     let degraded = audit.handle.is_degraded();
     let plan_code = sandbox_core::proc::exit::plan_exit(&outcome).code;
+    // Clients get `ended` and are closed before the seal, so it records them (DASH-PROTO-005).
+    audit.dash.end(
+        plan_code,
+        sandbox_core::dash::proto::Summary {
+            allowed: counts.allowed.load(Ordering::Relaxed),
+            denied: counts.denied.load(Ordering::Relaxed),
+            prompts: counts
+                .prompts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .sum(),
+            // @spec GATE-GRD-026
+            guard: guard_report.as_ref().and_then(|r| {
+                let (q, v) = (r.quarantined.len() as u64, r.reverted.len() as u64);
+                (q + v > 0).then_some(sandbox_core::dash::proto::GuardCounts {
+                    quarantined: q,
+                    reverted: v,
+                })
+            }),
+        },
+    );
     let seal = audit_state.writer.take().map(|w| {
-        w.seal(events::session_end(
-            now_ns(t0),
-            plan_code,
-            now_ns(t0),
-            Some(setup_ns),
-        ))
+        let mut end = events::session_end(now_ns(t0), plan_code, now_ns(t0), Some(setup_ns));
+        if stopped {
+            end.data.insert("reason".into(), "stopped".into());
+        }
+        w.seal(end)
     });
+    // After the seal, so the index holds the session first (DASH-REG-005).
+    reg_guard.remove();
     let _ = sandbox_core::audit::store::prune(&sessions_dir, SystemTime::now(), set.retention);
+    // Read-only directories (Go's module cache) included (LNX-TMP-005).
+    // @spec LNX-TMP-005
     #[cfg(target_os = "linux")]
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = sandbox_core::fsclean::remove_tree(&tmp_dir);
     #[cfg(target_os = "linux")]
     sandbox_linux::privtmp::remove(&tmp_dir);
     // Emptied now, outside pre-spawn setup, so the next session's claim finds it empty.
@@ -2248,7 +2820,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         eprint(&format!("{a}\n"));
     }
     drop(stderr);
-    if let Some(sig) = exit_plan.raise {
+    if let Some(sig) = exit_plan.raise.filter(|_| !detached) {
         // SAFETY: restore the default action, unblock, and re-raise the agent's death signal.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);

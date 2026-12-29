@@ -27,8 +27,8 @@ OS containment (Landlock + seccomp on Linux, Seatbelt on macOS) makes that proxy
 No SDK, no code changes, no Docker, and no LLM guardrail that can be talked out of the policy.
 
 - **Wire-level `git push` gating.** The proxy parses the push itself and walks commit ancestry
-  with a reader that verifies every object's hash, so force pushes, branch deletions and pushes to
-  `main` are caught whichever client sends them: no git wrapper to route around, no faked
+  with a reader that verifies every object's hash, so force pushes, branch deletions and rewrites
+  of `main` are caught whichever client sends them: no git wrapper to route around, no faked
   fast-forward.
 - **Foreign-credential refusal.** The agent holds only placeholders (`muzzle_github_…`); real
   tokens are added on the way out to the hosts they're bound to and scrubbed from those hosts'
@@ -118,15 +118,17 @@ behavior.
 |---|---|---|
 | read `~/.ssh`, `~/.aws`, `~/.config/gh`, the Keychain, browser profiles, or anything outside the project and its grants | denied by the kernel | denied by the kernel |
 | reach a host no preset, credential or `network.allow` lists | denied, with a notice | 403 |
-| `git push --force`, push to `main` / `master` / `release/**`, delete a branch | prompt | 403 |
+| rewrite or delete `main` / `master` / `release/**`, create a gist | refused | 403 |
+| `git push --force` over work this session didn't push, delete a branch | prompt | 403 |
 | push, comment or open an issue on a repo that isn't the project's | prompt | 403 |
-| delete through the GitHub API, merge or close a pull request, any GitHub GraphQL mutation that isn't routine work on the project's repos, create or reconfigure repos, set Actions secrets, publish a package, post to a chat webhook | prompt | 403 |
+| delete through the GitHub API, close a pull request or merge one the session didn't push, any GitHub GraphQL mutation that isn't routine work on the project's repos, create or reconfigure repos, set Actions secrets, publish a package, post to a chat webhook | prompt | 403 |
 | plant a `.git/hooks` script or a code-running git config key | quarantined | quarantined |
 | open raw or UDP sockets, send its own DNS, `ping` | denied | denied |
 
 Prompts offer allow once, for the session, always, or deny. Routine work (model APIs, package
-registries, GitHub reads, feature-branch pushes, pull requests and comments on the project's own
-repos) never prompts, so you don't have to sit with the agent. Allow more hosts with
+registries, GitHub reads, pushes to the project's branches including fast-forwards of `main`,
+force pushes of its own branches, pull requests, comments and merging its own pull requests on the
+project's repos) never prompts, so you don't have to sit with the agent. Allow more hosts with
 `network.allow`, or set `network.unknown = "prompt"` in your user config to be asked about them. `muzzle policy explain` shows what the agent can write, reach and use.
 `ping` stays blocked, so check connectivity with `curl -sSI https://host/`.
 
@@ -165,7 +167,7 @@ v0.1.1, [result file](bench/results/published/macos-arm64.json); method in
 
 | | macOS 15.6, Apple M4 | Bar |
 |---|---|---|
-| muzzle's pre-spawn setup, p50 / p95 | 1.45 / 1.74 ms | p50 < 1.5 ms |
+| muzzle's pre-spawn setup, p50 / p95 | 1.45 / 1.74 ms | p50 < 5 ms |
 | Launch until the agent execs, over launching it directly, p50 | 5.32 ms | published |
 | Added latency per proxied request, p99 (tunnel / intercept / with credential swap and scrub) | 0.00 / 0.02 / 0.14 ms | < 1 ms |
 | Idle rss of the muzzle process | 6.5 MB | < 15 MB |
@@ -182,10 +184,11 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
   is fixed at start, so it closes the loopback ports in use then and the sensitive service ports
   (databases, caches, Docker); a service that starts later on another port is open to the agent.
   Linux checks every connect.
-- **macOS: a file a host program creates in `/tmp` during a session is readable by the agent.**
-  The agent can create and use its own files in `/tmp`; everything that was there when the
-  session started stays sealed, and nothing in `/tmp` it didn't create can be changed. Your
-  per-user temp folder stays sealed. On Linux a session gets a private `/tmp` instead, where
+- **macOS: a file a host program creates in `/tmp` or your per-user temp folder during a session
+  is readable by the agent, if the agent can guess its name.** The agent can create and use its
+  own files in both (`mktemp` and Foundation always use the per-user temp folder
+  `/var/folders/…/T`); it can't list either folder, everything that was there when the session
+  started stays sealed, and nothing there it didn't create can be changed. On Linux a session gets a private `/tmp` instead, where
   unprivileged user namespaces are allowed (on Ubuntu 23.10+ that needs muzzle's AppArmor
   profile, which the `.deb` installs; `muzzle doctor` shows how otherwise).
 - **macOS: sandboxed processes can listen on all interfaces.** Seatbelt can't limit the bind

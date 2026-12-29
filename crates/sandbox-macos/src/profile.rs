@@ -4,6 +4,10 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+/// More entries than this in a temp folder and it stays sealed: the profile would grow without
+/// bound (MAC-FS-008, MAC-FS-009).
+pub const MAX_ENTRIES: usize = 4096;
+
 use sandbox_core::spec::SandboxSpec;
 
 /// The MAC base sysctl list: exact names.
@@ -36,6 +40,10 @@ pub const SYSCTL_NAMES: &[&str] = &[
 
 /// The MAC base sysctl list: prefixes.
 pub const SYSCTL_PREFIXES: &[&str] = &["hw.optional.", "hw.perflevel", "machdep.cpu."];
+
+/// The interface list `getifaddrs(3)` reads (`NET_RT_IFLIST`, `NET_RT_IFLIST2`), and no other
+/// `net.routetable` name: routes and the ARP cache stay closed (MAC-BASE-018).
+pub const SYSCTL_IFLIST_REGEX: &str = r"^net\.routetable\.0\.[0-9]+\.(3|6)\.[0-9]+$";
 
 /// The mach-lookup allowlist (MAC-BASE-012).
 pub const MACH_ALLOW: &[&str] = &[
@@ -115,6 +123,8 @@ const BASE_READ_TREES: &[&str] = &[
     "/Library/Frameworks",
     "/private/var/db/timezone",
     "/Library/Developer/CommandLineTools",
+    // The system Ruby's gems and site dir: RubyGems reads them at load (MAC-FS-011).
+    "/Library/Ruby",
 ];
 
 /// Base read grants under `/private/etc` (MAC-FS-003).
@@ -222,6 +232,16 @@ impl Host {
 
 use std::os::unix::ffi::OsStringExt;
 
+/// The canonical Darwin per-user temp dir as [`Host::detect_cached`] will resolve it, without
+/// writing the cache: for the session-start snapshot thread (MAC-FS-009).
+pub fn user_temp_cached(state_dir: &Path) -> Option<PathBuf> {
+    std::fs::read(state_dir.join("darwin-user-temp"))
+        .ok()
+        .map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)))
+        .filter(|p| valid_user_temp(p))
+        .or_else(darwin_user_temp)
+}
+
 /// A cached user temp dir is used only while it is a real directory owned by this uid under
 /// `/private/var/folders`.
 fn valid_user_temp(p: &Path) -> bool {
@@ -295,6 +315,15 @@ pub struct Profile {
 pub fn sbpl_string(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
+    // Fast path: nothing to escape (almost every path; MAC-PERF-002 emits thousands).
+    if !s
+        .bytes()
+        .any(|b| b == b'"' || b == b'\\' || b < 0x20 || b == 0x7f)
+    {
+        out.push_str(s);
+        out.push('"');
+        return out;
+    }
     for c in s.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -323,9 +352,53 @@ fn subpaths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> String {
         .collect()
 }
 
+/// The per-user temp dir `t`: new entries only, when its snapshot is usable (MAC-FS-009);
+/// xcrun's cache never writable (MAC-FS-010) and readable last (MAC-BASE-015).
+// @spec MAC-FS-009, MAC-FS-010, MAC-BASE-015
+fn user_temp_rules(
+    line: &mut impl FnMut(String),
+    t: &Path,
+    spec: &SandboxSpec,
+    read: &[PathBuf],
+    write: &[PathBuf],
+) {
+    let usable = spec.user_temp_existing.as_ref().filter(|e| {
+        e.len() <= MAX_ENTRIES
+            // Entries of another dir would seal the wrong paths: fail closed.
+            && e.iter().all(|p| p.parent() == Some(t))
+            && !read.iter().chain(write).any(|g| t.starts_with(g))
+    });
+    if let Some(existing) = usable {
+        line(
+            "; The per-user temp dir: new entries only; what was there at start stays sealed"
+                .into(),
+        );
+        line(format!(
+            "(allow file-read* file-write* process-exec* (subpath {}))",
+            ps(t)
+        ));
+        line(format!(
+            "(deny file-read* file-write* process-exec* (with no-log) (literal {}){})",
+            ps(t),
+            subpaths(existing.iter().map(PathBuf::as_path))
+        ));
+        line(format!(
+            "(deny file-write-create (with no-log) (require-all (subpath {}) (require-not (vnode-type REGULAR-FILE DIRECTORY))))",
+            ps(t)
+        ));
+    }
+    let db = t.join("xcrun_db");
+    line("; xcrun's tool-path cache: never writable; read only, after the denies above".into());
+    line(format!(
+        "(deny file-write* (with no-log) (literal {}))",
+        ps(&db)
+    ));
+    line(format!("(allow file-read* (literal {}))", ps(&db)));
+}
+
 /// Generate the profile.
 // @spec MAC-BASE-001, MAC-BASE-002, MAC-BASE-003, MAC-BASE-004, MAC-BASE-005, MAC-BASE-006, MAC-BASE-007, MAC-BASE-008, MAC-BASE-009, MAC-BASE-010, MAC-BASE-011, MAC-BASE-012, MAC-BASE-014, MAC-BASE-015, MAC-BASE-017
-// @spec MAC-FS-001, MAC-FS-002, MAC-FS-003, MAC-FS-004, MAC-FS-005, MAC-FS-006, MAC-FS-008, MAC-NET-001, MAC-NET-002, MAC-NET-003, MAC-NET-004, MAC-NET-005, MAC-SLOT-005
+// @spec MAC-FS-001, MAC-FS-002, MAC-FS-003, MAC-FS-004, MAC-FS-005, MAC-FS-006, MAC-FS-008, MAC-FS-011, MAC-NET-001, MAC-NET-002, MAC-NET-003, MAC-NET-004, MAC-NET-005, MAC-SLOT-005
 // @spec MAC-ESC-001, MAC-ESC-002, MAC-ESC-003, MAC-ESC-004, MAC-ESC-005
 pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     let mut skipped = vec![];
@@ -378,8 +451,13 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     for n in SYSCTL_PREFIXES {
         let _ = write!(sys, " (sysctl-name-prefix {})", sbpl_string(n));
     }
+    // @spec MAC-BASE-018
+    let _ = write!(sys, " (sysctl-name-regex #\"{SYSCTL_IFLIST_REGEX}\")");
     sys.push(')');
     line(sys);
+    // `nice` and zsh's background-job nice(5) on the process itself only (MAC-BASE-019).
+    // @spec MAC-BASE-019
+    line("(allow system-sched (target self))".into());
     line("(allow user-preference-read)".into());
     line("(allow ipc-posix-sem*)".into());
     if spec.posix_shm {
@@ -422,11 +500,7 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
         .collect();
     line(format!("(allow file-read* file-write*{devs})"));
     if let Some(t) = &host.user_temp {
-        line("; xcrun's tool-path cache: read only, after the var/folders deny".into());
-        line(format!(
-            "(allow file-read* (literal {}))",
-            ps(&t.join("xcrun_db"))
-        ));
+        user_temp_rules(&mut line, t, spec, &read, &write);
     }
 
     // @spec MAC-FS-008
@@ -517,6 +591,14 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     ));
     for p in &spec.deny {
         line(format!("(deny file-read* file-write* (subpath {}))", ps(p)));
+    }
+    // @spec DASH-SEC-001
+    for p in &spec.deny_connect {
+        line(format!("(deny file-read* file-write* (subpath {}))", ps(p)));
+        line(format!(
+            "(deny network-outbound (remote unix-socket (subpath {})))",
+            ps(p)
+        ));
     }
     for p in &spec.deny_write {
         line(format!("(deny file-write* file-link (subpath {}))", ps(p)));

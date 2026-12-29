@@ -60,7 +60,7 @@ numbers.
 
 | | macOS 15.6, M4 | Linux 6.8 (arm64 VM) | Linux 5.15 (arm64 VM) |
 |---|---|---|---|
-| Pre-spawn setup p50 / p95, warm (bar < 1.5 ms) | 1.45 / 1.74 ms | 0.89 ms p50 | 1.74 ms p50 |
+| Pre-spawn setup p50 / p95, warm (bar < 5 ms) | 1.45 / 1.74 ms | 0.89 ms p50 | 1.74 ms p50 |
 | Pre-spawn setup p50, cold | 156 ms | | |
 | End-to-end delta to the agent's `exec`, p50 / p95 | 5.32 / 6.76 ms | 1.84 / 2.50 ms | 2.87 / 7.56 ms |
 | Whole session over `/usr/bin/true`, p50 | 12.4 ms | | |
@@ -77,3 +77,28 @@ of 0.000 means the proxied p99 fell within the direct run's noise. Each exec-del
 difference of quantiles (through muzzle's p95 minus the direct launch's p95), so a noisy direct
 run can put the p95 delta under the p50 delta. Workloads, macOS: `cargo build` +1.9 %, `npm ci`
 +26.5 % (the npm figure varies run to run: 13.6–26.5 % across today's runs). The Docker and VM comparisons were skipped (no Docker or default Lima instance).
+
+## Optimization log
+
+### Dash registration (2026-12-25, Apple Silicon machine above, macOS 15.6, `bench` profile)
+
+Measured on a loaded machine (load average 5.6, 53 days up): v0.1.1 measured 3.93 ms warm
+pre-spawn there against its published 1.45 ms, so these figures compare builds within one
+sitting only; the published bar waits on a re-run on a quiet machine. Method: warm pre-spawn
+setup (`setup_ns`), each build 5 warm-up + 50 measured sessions per round, builds interleaved in
+shuffled order, median of the round medians. Noise floor (A/A, the same build twice, 6 rounds):
+0.2 % between medians, ±4 % between rounds. Acceptance threshold: keep a change only if it saves
+at least 2 % (superseded the same day: the user takes ~5 ms as fast enough and prefers simpler code
+to sub-millisecond gains).
+
+| Change | Rounds | Before | After | Result |
+|---|---|---|---|---|
+| Look up the macOS fallback run dir (`confstr` + canonicalize) only when `<state>/run` is too long | 8 | 3.878 ms | 3.902 ms | rejected (no gain; reverted) |
+| Bind the socket and write the facts on a thread beside the sandbox setup, joined before `sandbox.applied` (DASH-REG-001 unchanged) | 8 | 3.826 ms | 3.383 ms | measured −11.6 %, then reverted: the user set ~5 ms as fast enough (2026-12-25), so a 0.44 ms gain doesn't pay for a registration thread |
+
+Per-step profile before the change, median of 35 sessions: registration 507 µs, the run dirs'
+`deny_connect` entries 20 µs, starting the control socket's thread 38 µs. File creation is the
+cost on this machine (one `open(O_CREAT)` 117 µs, `chmod` 71 µs). The dash costs about 0.75 ms of pre-spawn setup against the build before it
+(3.25 → 3.96 ms in the same sitting).
+The registry's own `register` measures 203–226 µs here; DASH-REG-007, its 100 µs budget, was
+dropped with the HLD bar's move from 1.5 ms to 5 ms.

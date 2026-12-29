@@ -256,7 +256,7 @@ impl P<'_> {
             ))
         };
         match name {
-            "warnings" | "session" | "audit" | "gating.prompt_timeout" | "terminal"
+            "warnings" | "session" | "audit" | "gating.prompt_timeout" | "terminal" | "dash"
                 if !matches!(k, User | Builtin) =>
             {
                 deny(if k == Project {
@@ -353,6 +353,7 @@ pub fn parse_layer(
         "audit",
         "ipc",
         "terminal",
+        "dash",
         "managed",
         "bundle_version",
     ];
@@ -453,6 +454,7 @@ pub fn parse_layer(
                         "git_hosts",
                         "protected_refs",
                         "push_repos",
+                        "ci_paths",
                     ],
                     "[gating]",
                 )?;
@@ -483,6 +485,23 @@ pub fn parse_layer(
                             }
                             p.no_dups(&out, |r| r.value.clone(), "[gating] push_repos")?;
                             layer.gating.push_repos = out;
+                        }
+                        // @spec POL-FILE-009
+                        "ci_paths" => {
+                            let mut out = vec![];
+                            for x in p.array(gv, "`ci_paths`", "POL-FILE-001")?.iter() {
+                                let s = p.string(x, "`ci_paths`", "POL-FILE-001")?;
+                                if !ci_path_ok(s) {
+                                    return Err(p.err(
+                                        "POL-FILE-009",
+                                        x.span(),
+                                        format!("`ci_paths` entry {s:?} must be a glob relative to the repository root, like \".circleci/**\": no leading `/`, no `.`, `..` or empty component, no backslash"),
+                                    ));
+                                }
+                                out.push(p.rule(s.to_string(), x.span()));
+                            }
+                            p.no_dups(&out, |r| r.value.clone(), "[gating] ci_paths")?;
+                            layer.gating.ci_paths = out;
                         }
                         _ => {
                             layer.gating.protected_refs =
@@ -605,6 +624,25 @@ pub fn parse_layer(
                 p.keys(t, &["new_ptys"], "[terminal]")?;
                 if let Some((_, tv)) = t.iter().next() {
                     layer.terminal_new_ptys = Some(p.boolean(tv, "`new_ptys`")?);
+                }
+            }
+            // @spec DASH-PR-006, DASH-ATT-013, POL-FILE-008, POL-FILE-009
+            "dash" => {
+                p.allowed_in_layer("dash", k.span())?;
+                let t = p.table(v, "`[dash]`")?;
+                p.keys(t, &["prompt_timeout", "detach_key"], "[dash]")?;
+                for (dk, dv) in t.iter() {
+                    match &**dk.get_ref() {
+                        "prompt_timeout" => {
+                            let n = p.ranged(dv, "`prompt_timeout`", 10, 3600)?;
+                            layer.dash_prompt_timeout = Some(p.rule(n as u32, dv.span()));
+                        }
+                        // Kept verbatim; `muzzle attach` validates it (DASH-ATT-013).
+                        _ => {
+                            layer.dash_detach_key =
+                                Some(p.string(dv, dk.get_ref(), "POL-FILE-001")?.to_string());
+                        }
+                    }
                 }
             }
             "managed" => {
@@ -915,6 +953,14 @@ fn parse_gate(p: &P<'_>, v: &Val<'_>) -> Result<Rule<GateEntry>, PolicyError> {
 }
 
 /// `host[:port]/path-glob` with an exact lowercase hostname (POL-FILE-009).
+/// A `[gating] ci_paths` glob: relative, slash-separated, every component non-empty and not
+/// `.` or `..`, no backslash or NUL (POL-FILE-009).
+fn ci_path_ok(s: &str) -> bool {
+    !s.is_empty()
+        && !s.contains(['\\', '\0'])
+        && s.split('/').all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
 fn push_repo_ok(s: &str) -> bool {
     let Some((hostport, path)) = s.split_once('/') else {
         return false;

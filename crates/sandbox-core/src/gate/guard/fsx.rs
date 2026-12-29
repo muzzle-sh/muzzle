@@ -139,6 +139,10 @@ impl Dir {
         buf.truncate(len as usize);
         Ok(buf)
     }
+    pub fn mkdir(&self, name: &OsStr, mode: u32) -> io::Result<()> {
+        let n = cstr(name)?;
+        check(unsafe { libc::mkdirat(self.fd(), n.as_ptr(), mode as libc::mode_t) }).map(|_| ())
+    }
     pub fn unlink(&self, name: &OsStr) -> io::Result<()> {
         let n = cstr(name)?;
         check(unsafe { libc::unlinkat(self.fd(), n.as_ptr(), 0) }).map(|_| ())

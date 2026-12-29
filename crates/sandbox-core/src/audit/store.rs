@@ -58,6 +58,9 @@ pub struct IndexEntry {
     pub end: SystemTime,
     pub status: SealStatus,
     pub final_hash: [u8; 32],
+    /// The session's final name and description (DASH-NAME-005).
+    pub name: String,
+    pub desc: String,
 }
 
 fn status_str(s: SealStatus) -> &'static str {
@@ -77,6 +80,8 @@ pub fn append_index(sessions_dir: &Path, entry: &IndexEntry) -> Result<(), Audit
         "end": time::format(entry.end),
         "status": status_str(entry.status),
         "final_hash": hex::encode(entry.final_hash),
+        "name": entry.name,
+        "desc": entry.desc,
     });
     let mut line = super::jcs::canonicalize(&v).into_bytes();
     line.push(b'\n');
@@ -131,6 +136,17 @@ pub fn read_index(sessions_dir: &Path) -> Result<Vec<IndexEntry>, AuditError> {
             end: time::parse(s("end")?).ok_or_else(bad)?,
             status,
             final_hash: hash,
+            // Entries written before names existed have neither (DASH-NAME-005).
+            name: v
+                .get("name")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
+            desc: v
+                .get("desc")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string(),
         });
     }
     Ok(out)

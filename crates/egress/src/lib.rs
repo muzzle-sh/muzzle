@@ -13,6 +13,7 @@ mod h2bridge;
 pub mod host;
 pub mod http1;
 pub mod mode;
+pub mod observe;
 pub mod proxy;
 pub mod selfreq;
 pub mod trust;

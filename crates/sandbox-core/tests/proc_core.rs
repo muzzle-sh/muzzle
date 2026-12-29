@@ -17,6 +17,7 @@ use sandbox_core::proc::Pid;
 use sandbox_core::proc::env::{EnvSource, build_agent_env, scrub_initial_environ};
 use sandbox_core::proc::exit::{AgentOutcome, exit_with, plan_exit};
 use sandbox_core::proc::lifecycle::*;
+use sandbox_core::proc::limits::raise_nofile;
 use sandbox_core::proc::pty::*;
 use sandbox_core::proc::signals::*;
 use sandbox_core::proc::spawn::*;
@@ -355,6 +356,221 @@ fn spawn_001_signals_blocked_before_threads_and_inherited() {
             Ok(Some(s)) if s == libc::SIGTERM => 0,
             _ => 3,
         }
+    });
+    assert_eq!(exited(st), Some(0), "status {st}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Open-file limit (PROC-SPAWN-012, PROC-SPAWN-013)
+
+fn getnofile() -> (u64, u64) {
+    let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) }, 0);
+    (r.rlim_cur, r.rlim_max)
+}
+
+fn setnofile(soft: u64, hard: u64) -> bool {
+    let r = libc::rlimit {
+        rlim_cur: soft,
+        rlim_max: hard,
+    };
+    unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &r) == 0 }
+}
+
+/// What the soft limit should become for a hard limit: the hard limit, and on macOS no more
+/// than `kern.maxfilesperproc`, read here with `sysctl(8)` rather than the code's own call.
+fn expected_soft(hard: u64) -> u64 {
+    if cfg!(target_os = "macos") {
+        let o = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "kern.maxfilesperproc"])
+            .output()
+            .unwrap();
+        let max: u64 = String::from_utf8(o.stdout).unwrap().trim().parse().unwrap();
+        hard.min(max)
+    } else {
+        hard
+    }
+}
+
+/// A hard limit this process can keep while testing: the current one, at most 4096 (lowering
+/// the hard limit is always allowed; it is never raised back).
+fn test_hard() -> u64 {
+    getnofile().1.min(4096)
+}
+
+// From a low soft limit, the supervisor's soft limit becomes the hard limit; the hard limit is
+// untouched and the original soft limit is reported.
+// @spec PROC-SPAWN-012
+fn spawn_012_soft_limit_raised_to_hard() {
+    let st = in_fork(|| {
+        let hard = test_hard();
+        if !setnofile(256, hard) {
+            return 10;
+        }
+        let r = raise_nofile();
+        if r.original != 256 {
+            eprintln!("original {}", r.original);
+            return 11;
+        }
+        let (soft, h) = getnofile();
+        if h != hard {
+            eprintln!("hard changed: {h} != {hard}");
+            return 12;
+        }
+        if soft != expected_soft(hard) || r.now != soft {
+            eprintln!(
+                "soft {soft}, reported {}, want {}",
+                r.now,
+                expected_soft(hard)
+            );
+            return 13;
+        }
+        0
+    });
+    assert_eq!(exited(st), Some(0), "status {st}");
+}
+
+// An unlimited hard limit (macOS's default): Linux takes it as is; macOS caps the soft limit at
+// kern.maxfilesperproc, since setrlimit refuses more there. Skipped when the hard limit isn't
+// unlimited on this host: an unprivileged process can't raise it to test.
+// @spec PROC-SPAWN-012
+fn spawn_012_unlimited_hard_limit() {
+    if getnofile().1 != libc::RLIM_INFINITY {
+        eprintln!("skipped: hard limit not unlimited here");
+        return;
+    }
+    let st = in_fork(|| {
+        if !setnofile(256, libc::RLIM_INFINITY) {
+            return 10;
+        }
+        let r = raise_nofile();
+        let (soft, hard) = getnofile();
+        if hard != libc::RLIM_INFINITY {
+            return 11;
+        }
+        let want = expected_soft(libc::RLIM_INFINITY);
+        if soft != want || r.original != 256 || r.now != want {
+            eprintln!("soft {soft} want {want}, {r:?}");
+            return 12;
+        }
+        0
+    });
+    assert_eq!(exited(st), Some(0), "status {st}");
+}
+
+// Already at the hard limit: nothing changes and nothing fails.
+// @spec PROC-SPAWN-012
+fn spawn_012_already_at_hard_limit() {
+    let st = in_fork(|| {
+        let hard = expected_soft(test_hard());
+        if !setnofile(hard, hard) {
+            return 10;
+        }
+        let r = raise_nofile();
+        let now = getnofile();
+        if now != (hard, hard) || r.original != hard || r.now != hard {
+            eprintln!("{now:?}, {r:?}");
+            return 11;
+        }
+        0
+    });
+    assert_eq!(exited(st), Some(0), "status {st}");
+}
+
+// The agent gets the soft limit the supervisor started with, and the same hard limit; the
+// supervisor keeps its raised limit.
+// @spec PROC-SPAWN-013
+fn spawn_013_agent_gets_the_original_soft_limit() {
+    let st = in_fork(|| {
+        let hard = test_hard();
+        if !setnofile(300, hard) {
+            return 10;
+        }
+        raise_nofile();
+        let (code, lines) = run("nofile");
+        if exited(code) != Some(0) {
+            return 11;
+        }
+        if lines != [format!("ok 300 {hard}")] {
+            eprintln!("agent: {lines:?}, want 300 {hard}");
+            return 12;
+        }
+        if getnofile().0 != expected_soft(hard) {
+            return 13;
+        }
+        0
+    });
+    assert_eq!(exited(st), Some(0), "status {st}");
+}
+
+// Raising twice keeps the first original: the agent gets the developer's limit, not the raised
+// one the second call started from.
+// @spec PROC-SPAWN-012, PROC-SPAWN-013
+fn spawn_012_raise_twice_keeps_the_first_original() {
+    let st = in_fork(|| {
+        let hard = test_hard();
+        if !setnofile(256, hard) {
+            return 10;
+        }
+        raise_nofile();
+        let r = raise_nofile();
+        if r.original != 256 || r.now != expected_soft(hard) {
+            eprintln!("{r:?}");
+            return 11;
+        }
+        let (code, lines) = run("nofile");
+        if exited(code) != Some(0) || lines != [format!("ok 256 {hard}")] {
+            eprintln!("{lines:?}");
+            return 12;
+        }
+        0
+    });
+    assert_eq!(exited(st), Some(0), "status {st}");
+}
+
+// The restore between fork and exec allocates nothing (PROC-SPAWN-003 still holds with it).
+// @spec PROC-SPAWN-013, PROC-SPAWN-003
+fn spawn_013_restore_does_not_allocate_in_the_child() {
+    let st = in_fork(|| {
+        let hard = test_hard();
+        if !setnofile(256, hard) {
+            return 10;
+        }
+        raise_nofile();
+        let o = out();
+        let cmd = probe_cmd("nofile", &o.path);
+        PARENT.store(unsafe { libc::getpid() }, Ordering::SeqCst);
+        ARMED.store(true, Ordering::SeqCst);
+        let r = spawn(&cmd, SpawnOptions::default(), &mut NoSandbox);
+        ARMED.store(false, Ordering::SeqCst);
+        let Ok(s) = r else { return 11 };
+        let code = wait(s.pid);
+        if exited(code) != Some(0) {
+            eprintln!("child status {code}: it allocated between fork and exec");
+            return 12;
+        }
+        if read_results(&o.path) != [format!("ok 256 {hard}")] {
+            return 13;
+        }
+        0
+    });
+    assert_eq!(exited(st), Some(0), "status {st}");
+}
+
+// Without a raise (a library caller that never called it), the child's limit is left as is.
+// @spec PROC-SPAWN-013
+fn spawn_013_no_raise_leaves_child_limit_alone() {
+    let st = in_fork(|| {
+        let hard = test_hard();
+        if !setnofile(700, hard) {
+            return 10;
+        }
+        let (code, lines) = run("nofile");
+        if exited(code) != Some(0) || lines != [format!("ok 700 {hard}")] {
+            eprintln!("{lines:?}");
+            return 11;
+        }
+        0
     });
     assert_eq!(exited(st), Some(0), "status {st}");
 }
@@ -1592,6 +1808,34 @@ fn main() {
         t(
             "spawn_003_child_does_not_allocate_before_exec",
             spawn_003_child_does_not_allocate_before_exec,
+        ),
+        t(
+            "spawn_012_soft_limit_raised_to_hard",
+            spawn_012_soft_limit_raised_to_hard,
+        ),
+        t(
+            "spawn_012_unlimited_hard_limit",
+            spawn_012_unlimited_hard_limit,
+        ),
+        t(
+            "spawn_012_already_at_hard_limit",
+            spawn_012_already_at_hard_limit,
+        ),
+        t(
+            "spawn_013_agent_gets_the_original_soft_limit",
+            spawn_013_agent_gets_the_original_soft_limit,
+        ),
+        t(
+            "spawn_012_raise_twice_keeps_the_first_original",
+            spawn_012_raise_twice_keeps_the_first_original,
+        ),
+        t(
+            "spawn_013_restore_does_not_allocate_in_the_child",
+            spawn_013_restore_does_not_allocate_in_the_child,
+        ),
+        t(
+            "spawn_013_no_raise_leaves_child_limit_alone",
+            spawn_013_no_raise_leaves_child_limit_alone,
         ),
         t(
             "spawn_004_child_gets_empty_mask_and_default_dispositions",

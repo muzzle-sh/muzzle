@@ -11,6 +11,8 @@
 
 pub mod audit;
 pub mod cred;
+pub mod dash;
+pub mod fsclean;
 pub mod gate;
 pub mod http;
 pub mod policy;

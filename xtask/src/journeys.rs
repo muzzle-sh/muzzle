@@ -29,11 +29,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const MARKER: &str = "/etc/muzzle-journey-vm";
-/// Give each journey the stand-in GitHub's repository as new: one commit on `main`.
-const RESET_REPO: &str = "R=/var/muzzle-journeys/git/journey; W=$(mktemp -d) && rm -rf $R/demo.git && mkdir -p $R && \
-    git -C $W init -q -b main && printf '# demo\\n\\nA tiny project for muzzle journeys. Teh quick brown fox.\\n' > $W/README.md && \
-    git -C $W add . && git -C $W -c user.name=Journey -c user.email=j@example.invalid commit -qm initial && \
-    git clone -q --bare $W $R/demo.git && git -C $R/demo.git config http.receivepack true && rm -rf $W";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -89,6 +84,20 @@ pub enum Step {
         timeout: Duration,
     },
     Lacks(String),
+    /// The terminal's visible screen, as a terminal of the step's size draws the output, shows
+    /// `text` on one row (unlike `expect`, which reads the output stream, for programs that
+    /// redraw by differences).
+    Shows {
+        text: String,
+        timeout: Duration,
+    },
+    /// The terminal's scrollback (rows scrolled off its top, as a terminal keeps them) shows
+    /// every `has` text in order, each on exactly one row, and no `lacks` text (DASH-ATT-021).
+    Scrollback {
+        has: Vec<String>,
+        lacks: Vec<String>,
+        timeout: Duration,
+    },
     Sh {
         cmd: String,
         has: Vec<String>,
@@ -178,6 +187,17 @@ pub fn parse(text: &str) -> Result<Vec<Journey>, String> {
                 }
             } else if let Some(x) = t.get("lacks").and_then(|x| x.as_str()) {
                 Step::Lacks(x.to_string())
+            } else if let Some(x) = t.get("shows").and_then(|x| x.as_str()) {
+                Step::Shows {
+                    text: x.to_string(),
+                    timeout,
+                }
+            } else if t.contains_key("scrollback") || t.contains_key("scrollback_lacks") {
+                Step::Scrollback {
+                    has: strs(t.get("scrollback")),
+                    lacks: strs(t.get("scrollback_lacks")),
+                    timeout,
+                }
             } else if let Some(x) = t.get("root").and_then(|x| x.as_str()) {
                 Step::Root(x.to_string())
             } else {
@@ -414,6 +434,8 @@ pub struct Term {
     master: std::fs::File,
     child: std::process::Child,
     pub raw: Vec<u8>,
+    cols: u16,
+    rows: u16,
     /// Bytes of `screen_text(raw)` already matched by `expect`.
     matched: usize,
     pub status: Option<i32>,
@@ -477,12 +499,20 @@ impl Term {
                 if libc::ioctl(0, libc::TIOCSCTTY.into(), 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                // A terminal's shell starts with the default signal actions; a harness run as
+                // a background job inherits SIGINT and SIGQUIT ignored, and Ctrl-C would do
+                // nothing.
+                for s in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
+                    libc::signal(s, libc::SIG_DFL);
+                }
                 Ok(())
             });
         }
         let child = c.spawn().map_err(|e| e.to_string())?;
         drop(slave);
         Ok(Term {
+            cols,
+            rows,
             master: std::fs::File::from(master),
             child,
             raw: vec![],
@@ -524,6 +554,40 @@ impl Term {
 
     pub fn screen(&self) -> String {
         screen_text(&self.raw)
+    }
+
+    /// The rows a terminal of this size shows now for this output.
+    pub fn visible(&self) -> Vec<String> {
+        let nz = |n: u16| std::num::NonZeroU16::new(n.max(1)).expect("at least 1");
+        let mut p = vt100::Parser::new(nz(self.rows), nz(self.cols), 0);
+        p.process(&self.raw);
+        p.screen()
+            .rows(0, self.cols.max(1))
+            .map(|r| r.trim_end().to_string())
+            .collect()
+    }
+
+    /// The rows a terminal of this size would have scrolled off its top for this output,
+    /// oldest first (DASH-ATT-021).
+    pub fn scrollback(&self) -> Vec<String> {
+        let nz = |n: u16| std::num::NonZeroU16::new(n.max(1)).expect("at least 1");
+        let mut p = vt100::Parser::new(nz(self.rows), nz(self.cols), 100_000);
+        p.process(&self.raw);
+        let n = {
+            p.screen_mut().set_scrollback(usize::MAX);
+            p.screen().scrollback()
+        };
+        let mut out = Vec::with_capacity(n);
+        for off in (1..=n).rev() {
+            p.screen_mut().set_scrollback(off);
+            let first = p
+                .screen()
+                .rows(0, self.cols.max(1))
+                .next()
+                .unwrap_or_default();
+            out.push(first.trim_end().to_string());
+        }
+        out
     }
 
     /// Wait until `text` appears after the last match.
@@ -612,6 +676,37 @@ pub struct Outcome {
 
 /// A failed step as the runner prints it: the step and the screen as the user saw it.
 // @spec REL-JOUR-005
+/// Whether `rows` show `has` in order (each text on its own row, later ones below earlier
+/// ones), each text exactly as many times as `has` lists it, and none of `lacks`.
+pub fn scrollback_check(rows: &[String], has: &[String], lacks: &[String]) -> Result<(), String> {
+    let mut at = 0;
+    for h in has {
+        match (at..rows.len()).find(|i| rows[*i].contains(h.as_str())) {
+            Some(i) => at = i + 1,
+            None if rows.iter().any(|r| r.contains(h.as_str())) => {
+                return Err(format!("{h:?} is out of order in the scrollback"));
+            }
+            None => return Err(format!("the scrollback lacks {h:?}")),
+        }
+    }
+    for h in has {
+        let want = has.iter().filter(|x| *x == h).count();
+        let got = rows.iter().filter(|r| r.contains(h.as_str())).count();
+        if got != want {
+            return Err(format!(
+                "{h:?} is in the scrollback {got} times, not {want}"
+            ));
+        }
+    }
+    if let Some(l) = lacks
+        .iter()
+        .find(|l| rows.iter().any(|r| r.contains(l.as_str())))
+    {
+        return Err(format!("the scrollback shows {l:?}"));
+    }
+    Ok(())
+}
+
 pub fn failure_text(n: usize, step: &Step, why: &str, screen: &str) -> String {
     format!(
         "step {n} ({}): {why}\n----- screen -----\n{}\n------------------",
@@ -629,6 +724,8 @@ fn step_desc(s: &Step) -> String {
         Step::Lacks(t) => format!("lacks {t:?}"),
         Step::Sh { cmd, .. } => format!("sh `{cmd}`"),
         Step::Root(c) => format!("root `{c}`"),
+        Step::Shows { text, .. } => format!("shows {text:?}"),
+        Step::Scrollback { has, lacks, .. } => format!("scrollback {has:?}, lacks {lacks:?}"),
     }
 }
 
@@ -704,6 +801,50 @@ pub fn run_one(j: &Journey, name: &str, before_each: &str) -> Outcome {
                         Ok(c) if c == *code => {}
                         Ok(c) => return Err(fail(format!("exited {c}, expected {code}"), &term)),
                         Err(e) => return Err(fail(e, &term)),
+                    }
+                }
+                Step::Shows { text, timeout } => {
+                    let t = term
+                        .as_mut()
+                        .ok_or_else(|| fail("no program running".into(), &None))?;
+                    let end = Instant::now() + *timeout;
+                    while !t.visible().iter().any(|r| r.contains(text.as_str())) {
+                        if Instant::now() >= end {
+                            return Err(fail(
+                                format!(
+                                    "timed out after {timeout:?}: the screen doesn't show {text:?} (it shows {:?})",
+                                    t.visible()
+                                ),
+                                &term,
+                            ));
+                        }
+                        t.pump(Duration::from_millis(100));
+                    }
+                }
+                Step::Scrollback {
+                    has,
+                    lacks,
+                    timeout,
+                } => {
+                    let t = term
+                        .as_mut()
+                        .ok_or_else(|| fail("no program running".into(), &None))?;
+                    let end = Instant::now() + *timeout;
+                    loop {
+                        let rows = t.scrollback();
+                        match scrollback_check(&rows, has, lacks) {
+                            Ok(()) => break,
+                            Err(e) if Instant::now() >= end => {
+                                let tail: Vec<&String> = rows.iter().rev().take(12).collect();
+                                return Err(fail(
+                                    format!("{e} (last scrollback rows: {tail:?})"),
+                                    &term,
+                                ));
+                            }
+                            Err(_) => {
+                                t.pump(Duration::from_millis(100));
+                            }
+                        }
                     }
                 }
                 Step::Lacks(text) => {
@@ -821,7 +962,7 @@ pub fn run_suite(repo: &Path, only: Option<&str>) -> i32 {
     let before_each = format!(
         "install -m 0755 /usr/local/libexec/muzzle-release /usr/local/bin/muzzle && \
          install -d -m 0755 /usr/local/share/muzzle-journeys && \
-         cp -R {}/agents /usr/local/share/muzzle-journeys/ && chmod -R a+rX /usr/local/share/muzzle-journeys &&          {RESET_REPO}",
+         cp -R {}/agents /usr/local/share/muzzle-journeys/ && chmod -R a+rX /usr/local/share/muzzle-journeys",
         dir.display()
     );
     let mut failed = 0;
@@ -834,6 +975,31 @@ pub fn run_suite(repo: &Path, only: Option<&str>) -> i32 {
             continue;
         }
         ran += 1;
+        // Each journey gets the stand-in GitHub's repositories as new, made the one way the
+        // stand-in makes them (hooks included, REL-JOUR-008).
+        let root = Path::new("/var/muzzle-journeys/git");
+        let reset = crate::ghserver::make_repo(root, "journey", "demo")
+            .and_then(|()| {
+                crate::ghserver::make_repo_kind(
+                    root,
+                    "journey",
+                    "scoped",
+                    crate::ghserver::RepoKind::Scoped,
+                )
+            })
+            .and_then(|()| {
+                crate::ghserver::make_repo_kind(
+                    root,
+                    "journey",
+                    "empty",
+                    crate::ghserver::RepoKind::Empty,
+                )
+            });
+        if let Err(e) = reset {
+            failed += 1;
+            println!("FAIL {}: resetting the stand-in repository: {e}\n", j.name);
+            continue;
+        }
         let o = run_one(j, &format!("aj{}", n + 1), &before_each);
         match &o.failure {
             None => println!("pass {} ({:.1} s)", o.name, o.secs),

@@ -121,13 +121,31 @@ pub fn parse(text: &str) -> Option<SystemTime> {
     Some(UNIX_EPOCH + Duration::new(secs as u64, nanos))
 }
 
-static START: std::sync::LazyLock<std::time::Instant> =
-    std::sync::LazyLock::new(std::time::Instant::now);
+/// Nanoseconds on a monotonic clock that keeps counting while the machine sleeps: macOS
+/// `CLOCK_MONOTONIC`, Linux `CLOCK_BOOTTIME`. Rust's `Instant` stops during sleep, which
+/// would put every later event's `ts` behind the wall clock (AUD-REC-004).
+pub fn clock_ns() -> u64 {
+    #[cfg(target_os = "macos")]
+    let id = libc::CLOCK_MONOTONIC;
+    #[cfg(not(target_os = "macos"))]
+    let id = libc::CLOCK_BOOTTIME;
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `t` is a valid timespec; both clocks exist on every supported kernel.
+    unsafe { libc::clock_gettime(id, &mut t) };
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
 
-/// Monotonic nanoseconds since the process's audit clock started: the `ev_ns` of events
-/// recorded from proxy and resolver threads.
+static START: std::sync::LazyLock<u64> = std::sync::LazyLock::new(clock_ns);
+
+/// Nanoseconds since the process's audit clock started, counting sleep: the `ev_ns` of every
+/// event (AUD-REC-004).
+// @spec AUD-REC-004
 pub fn now_ns() -> u64 {
-    START.elapsed().as_nanos() as u64
+    let start = *START;
+    clock_ns().saturating_sub(start)
 }
 
 #[cfg(test)]

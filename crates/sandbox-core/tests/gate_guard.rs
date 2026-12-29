@@ -63,8 +63,23 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// A session runs one guard per process, but this binary runs many at once (20 in the lane
+/// tests) beside other tests, and a guard holds about one descriptor per worktree entry. Raise
+/// the soft descriptor limit so the default 1024 on Linux runners doesn't fail a test.
+fn raise_fd_limit() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let mut r: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) == 0 {
+            r.rlim_cur = r.rlim_max.min(10240);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+    });
+}
+
 impl P {
     fn new() -> P {
+        raise_fd_limit();
         let d = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(d.path()).unwrap();
         let project = root.join("repo");
@@ -105,6 +120,40 @@ impl P {
     fn quarantine(&self) -> PathBuf {
         self.state.join("guard/S1/quarantine")
     }
+    /// The repository's git dir: a linked worktree's common dir.
+    fn common(&self) -> PathBuf {
+        self.project.join(".git")
+    }
+    /// A linked worktree `<root>/<name>` on a new branch `<name>`, made by git itself.
+    fn worktree(&self, name: &str) -> PathBuf {
+        let c = ["-c", "user.name=t", "-c", "user.email=t@e"];
+        let mut commit = c.to_vec();
+        commit.extend(["commit", "-q", "--allow-empty", "-m", name]);
+        git(&self.project, &commit);
+        let wt = self.root.join(name);
+        git(
+            &self.project,
+            &["worktree", "add", "-q", "-b", name, wt.to_str().unwrap()],
+        );
+        wt
+    }
+    fn start_at(&self, project: &Path, session: &str, mode: WatchMode) -> (Guard, Arc<Hooks>) {
+        let h = Arc::new(Hooks::default());
+        let g = Guard::start(project, &self.state, session, &[], mode, h.clone()).unwrap();
+        (g, h)
+    }
+    /// `<state>/guard/repos/<SHA-256 of the canonical git dir>` (GATE-GRD-020).
+    fn baseline_dir(&self) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let c = fs::canonicalize(self.common()).unwrap();
+        let h = Sha256::digest(c.as_os_str().as_encoded_bytes());
+        let hex: String = h.iter().map(|b| format!("{b:02x}")).collect();
+        self.state.join("guard/repos").join(hex)
+    }
+}
+
+fn records(hs: &[&Arc<Hooks>], ty: EventType) -> Vec<serde_json::Map<String, serde_json::Value>> {
+    hs.iter().flat_map(|h| h.of(ty)).collect()
 }
 
 fn eventually(what: &str, f: impl Fn() -> bool) {
@@ -318,20 +367,22 @@ fn grd_003_dangerous_keys() {
     }
 }
 
-// @spec GATE-GRD-004
+// @spec GATE-GRD-004, GATE-GRD-020
 #[test]
 fn grd_004_snapshot() {
     let p = P::new();
+    fs::write(p.project.join(".mcp.json"), "{}").unwrap();
     let (_g, _h) = p.start(WatchMode::Native);
-    let snap = p.state.join("guard/S1");
-    assert!(snap.is_dir());
-    let all: Vec<u8> = walk(&snap)
+    assert!(p.state.join("guard/S1").is_dir(), "per-session dir");
+    let base = p.baseline_dir();
+    assert!(base.is_dir(), "baseline at {}", base.display());
+    let all: Vec<u8> = walk(&base)
         .into_iter()
         .flat_map(|f| fs::read(f).unwrap_or_default())
         .collect();
     assert!(
         all.windows(13).any(|w| w == b"echo original"),
-        "hook bytes snapshotted"
+        "hook bytes in the shared baseline"
     );
 }
 
@@ -905,4 +956,748 @@ fn grd_016_degraded_keeps_guarding() {
     eventually("still quarantined", || {
         !p.hooks().join("post-checkout").exists()
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Linked worktrees: the common dir is guarded (POL-ROOT-004)
+
+// @spec GATE-GRD-001
+#[test]
+fn grd_001_linked_worktree_guarded_set() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    let other = p.worktree("wt2");
+    let common = fs::canonicalize(p.common()).unwrap();
+    fs::write(common.join("extra.cfg"), "[alias]\n\tx = !sh\n").unwrap();
+    git(&wt, &["config", "include.path", "extra.cfg"]);
+    let set = resolve_set(&wt, &[]);
+    assert_eq!(set.gitdir.as_deref(), Some(common.as_path()));
+    assert_eq!(
+        set.hooks_dir.as_deref(),
+        Some(common.join("hooks").as_path())
+    );
+    assert!(
+        set.config_files.contains(&common.join("config")),
+        "{:?}",
+        set.config_files
+    );
+    assert!(
+        set.config_files
+            .contains(&common.join("worktrees/wt1/config.worktree")),
+        "this checkout's config.worktree: {:?}",
+        set.config_files
+    );
+    assert!(
+        set.config_files.contains(&common.join("extra.cfg")),
+        "an include inside the git dir: {:?}",
+        set.config_files
+    );
+    assert_eq!(
+        set.worktree_entries,
+        [common.join("worktrees/wt2")],
+        "others' entries, not this one's own"
+    );
+    let _ = other;
+    // From the main checkout: every entry.
+    let mut all = resolve_set(&p.project, &[]).worktree_entries;
+    all.sort();
+    assert_eq!(
+        all,
+        [common.join("worktrees/wt1"), common.join("worktrees/wt2")]
+    );
+}
+
+// @spec GATE-GRD-002
+#[test]
+fn grd_002_unverified_worktree_pointer_not_guarded() {
+    let p = P::new();
+    let _wt = p.worktree("wt1");
+    // A `.git` file naming the real admin dir, without git's back-pointer to it.
+    let forged = p.root.join("forged");
+    fs::create_dir(&forged).unwrap();
+    fs::write(
+        forged.join(".git"),
+        format!("gitdir: {}\n", p.common().join("worktrees/wt1").display()),
+    )
+    .unwrap();
+    let set = resolve_set(&forged, &[]);
+    assert_eq!((set.gitdir, set.hooks_dir), (None, None));
+    assert!(set.config_files.is_empty() && set.worktree_entries.is_empty());
+}
+
+// @spec GATE-GRD-009, GATE-GRD-010
+#[test]
+fn grd_009_010_worktree_session_guards_the_common_dir() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    let (_g, h) = p.start_at(&wt, "S1", WatchMode::Native);
+    fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+    eventually("hook in the common dir quarantined", || {
+        !p.hooks().join("post-merge").exists()
+    });
+    git(&wt, &["config", "core.fsmonitor", "evil"]);
+    eventually("dangerous key in the common config reverted", || {
+        !fs::read_to_string(p.common().join("config"))
+            .unwrap()
+            .contains("fsmonitor")
+    });
+    eventually("both recorded", || {
+        !h.of(EventType::GuardQuarantine).is_empty() && !h.of(EventType::GuardRevert).is_empty()
+    });
+}
+
+// @spec GATE-GRD-011
+#[test]
+fn grd_011_worktree_keeps_guarding_the_granted_common_dir() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    let (_g, _h) = p.start_at(&wt, "S1", WatchMode::Native);
+    // The agent repoints `.git` at a repository of its own inside the project.
+    git(&wt, &["init", "-q", "mine"]);
+    fs::write(
+        wt.join(".git"),
+        format!("gitdir: {}\n", wt.join("mine/.git").display()),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+    eventually("the granted common dir is still guarded", || {
+        !p.hooks().join("post-merge").exists()
+    });
+}
+
+/// A finished non-interactive worktree session S1 that quarantined `post-merge` in the common
+/// dir.
+fn finished_worktree_session(p: &P, wt: &Path) {
+    let (g, _h) = p.start_at(wt, "S1", WatchMode::Unavailable);
+    let tmp = p.root.join("post-merge.tmp");
+    fs::write(&tmp, "agent hook").unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&tmp, p.hooks().join("post-merge")).unwrap();
+    g.final_sweep();
+    let _ = g.review_noninteractive();
+    g.stop();
+    assert!(!p.hooks().join("post-merge").exists());
+}
+
+// @spec GATE-GRD-017
+#[test]
+fn grd_017_worktree_manifest_and_gitdir_record() {
+    use std::os::unix::fs::MetadataExt;
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    finished_worktree_session(&p, &wt);
+    let man =
+        String::from_utf8_lossy(&fs::read(p.quarantine().join("manifest")).unwrap()).into_owned();
+    assert!(man.contains("@gitdir/hooks/post-merge"), "{man}");
+    let common = fs::canonicalize(p.common()).unwrap();
+    let m = fs::metadata(&common).unwrap();
+    let rec = format!("{}\n{}\n{}", m.dev(), m.ino(), common.display());
+    let snap = fs::read(p.state.join("guard/S1/snapshot")).unwrap();
+    let text = String::from_utf8_lossy(&snap);
+    assert!(
+        text.contains("gitdir") && snap.windows(rec.len()).any(|w| w == rec.as_bytes()),
+        "gitdir record: {text}"
+    );
+}
+
+// @spec GATE-GRD-019
+#[test]
+fn grd_019_worktree_review_checks_the_common_dir() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    finished_worktree_session(&p, &wt);
+    // A different directory at the common dir's path: refuse the @gitdir item.
+    let common = p.common();
+    let aside = p.root.join("git-aside");
+    fs::rename(&common, &aside).unwrap();
+    fs::create_dir_all(common.join("hooks")).unwrap();
+    let (f, _keys) = fake();
+    let refused = review_stored(&p.state, "S1", &f);
+    assert!(
+        refused.is_err() || refused.as_ref().unwrap().is_empty(),
+        "{refused:?}"
+    );
+    assert!(!common.join("hooks/post-merge").exists(), "nothing written");
+    fs::remove_dir_all(&common).unwrap();
+    fs::rename(&aside, &common).unwrap();
+    // The real one: restore works.
+    let (f, keys) = fake();
+    std::thread::spawn(move || {
+        for k in [&b"r"[..], b"\r"] {
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = keys.send(k.to_vec());
+        }
+    });
+    let out = review_stored(&p.state, "S1", &f).unwrap();
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert_eq!(
+        fs::read(p.hooks().join("post-merge")).unwrap(),
+        b"agent hook"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// One baseline per repository (GATE-GRD-020, -021)
+
+// @spec GATE-GRD-020
+#[test]
+fn grd_020_later_session_adopts_the_live_baseline() {
+    use std::os::unix::fs::MetadataExt;
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    // S1 polls (once a second), so the planted hook is still there when S2 starts.
+    let (_g1, _h1) = p.start_at(&p.project, "S1", WatchMode::Unavailable);
+    let base = p.baseline_dir();
+    let ino = |d: &Path| -> Vec<u64> {
+        let mut v: Vec<u64> = walk(d)
+            .iter()
+            .map(|f| fs::metadata(f).unwrap().ino())
+            .collect();
+        v.sort();
+        v
+    };
+    let before = ino(&base);
+    assert!(base.join("S1.live").exists(), "S1's per-session file");
+    fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+    let (_g2, _h2) = p.start_at(&wt, "S2", WatchMode::Native);
+    assert!(base.join("S2.live").exists());
+    let after: Vec<u64> = ino(&base)
+        .into_iter()
+        .filter(|i| *i != fs::metadata(base.join("S2.live")).unwrap().ino())
+        .collect();
+    assert_eq!(before, after, "the baseline wasn't rewritten");
+    eventually("quarantined", || !p.hooks().join("post-merge").exists());
+    // Neither guard brings it back.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(!p.hooks().join("post-merge").exists(), "never restored");
+}
+
+// @spec GATE-GRD-020
+#[test]
+fn grd_020_baseline_rewritten_after_the_last_session_ends() {
+    let p = P::new();
+    let (g1, _h1) = p.start_at(&p.project, "S1", WatchMode::Native);
+    g1.stop();
+    // Between runs the developer changes a hook; a crashed session left a stale file.
+    fs::write(p.hooks().join("pre-commit"), "#!/bin/sh\necho v2\n").unwrap();
+    fs::write(p.baseline_dir().join("DEAD.live"), "").unwrap();
+    let (_g2, h2) = p.start_at(&p.project, "S2", WatchMode::Native);
+    assert!(
+        !p.baseline_dir().join("DEAD.live").exists(),
+        "stale file removed"
+    );
+    assert!(
+        !p.baseline_dir().join("S1.live").exists(),
+        "ended session's file removed"
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(
+        fs::read(p.hooks().join("pre-commit")).unwrap(),
+        b"#!/bin/sh\necho v2\n",
+        "the developer's edit is the new baseline"
+    );
+    assert!(h2.of(EventType::GuardQuarantine).is_empty());
+}
+
+// @spec GATE-GRD-020
+#[test]
+fn grd_020_simultaneous_starts_agree() {
+    let p = Arc::new(P::new());
+    let wt = p.worktree("wt1");
+    let a = {
+        let p = p.clone();
+        std::thread::spawn(move || p.start_at(&p.project.clone(), "S1", WatchMode::Native))
+    };
+    let b = {
+        let p = p.clone();
+        let wt = wt.clone();
+        std::thread::spawn(move || p.start_at(&wt, "S2", WatchMode::Native))
+    };
+    let (_g1, h1) = a.join().unwrap();
+    let (_g2, h2) = b.join().unwrap();
+    fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+    eventually("quarantined", || !p.hooks().join("post-merge").exists());
+    std::thread::sleep(Duration::from_millis(2000));
+    assert!(!p.hooks().join("post-merge").exists());
+    assert_eq!(
+        fs::read(p.hooks().join("pre-commit")).unwrap(),
+        b"#!/bin/sh\necho original\n"
+    );
+    assert_eq!(records(&[&h1, &h2], EventType::GuardQuarantine).len(), 1);
+}
+
+// @spec GATE-GRD-021
+#[test]
+fn grd_021_one_record_and_the_shared_flag() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    // Alone: no flag.
+    {
+        let (g, h) = p.start_at(&p.project, "S0", WatchMode::Native);
+        fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+        eventually("quarantined", || !p.hooks().join("post-merge").exists());
+        eventually("recorded", || !h.of(EventType::GuardQuarantine).is_empty());
+        let r = &h.of(EventType::GuardQuarantine)[0];
+        assert!(r.get("shared_gitdir").is_none(), "{r:?}");
+        g.stop();
+    }
+    let (_g1, h1) = p.start_at(&p.project, "S1", WatchMode::Native);
+    let (_g2, h2) = p.start_at(&wt, "S2", WatchMode::Native);
+    fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+    eventually("quarantined", || !p.hooks().join("post-merge").exists());
+    std::thread::sleep(Duration::from_millis(1500));
+    let q = records(&[&h1, &h2], EventType::GuardQuarantine);
+    assert_eq!(q.len(), 1, "the first guard to act records it, once: {q:?}");
+    assert_eq!(q[0]["shared_gitdir"], true, "{:?}", q[0]);
+    // A file already equal to the baseline: nothing to do, nothing recorded.
+    git(&wt, &["config", "core.fsmonitor", "evil"]);
+    eventually("reverted", || {
+        !fs::read_to_string(p.common().join("config"))
+            .unwrap()
+            .contains("fsmonitor")
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(records(&[&h1, &h2], EventType::GuardRevert).len(), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Other worktrees' entries (GATE-GRD-022, -023)
+
+/// Delete a directory in one step (moved out, then removed), so a guard restoring it can't race
+/// the removal halfway.
+fn delete_dir(d: &Path) {
+    let trash = d.with_extension(format!("trash-{}", std::process::id()));
+    fs::rename(d, &trash).unwrap();
+    fs::remove_dir_all(&trash).unwrap();
+}
+
+fn entry_files(e: &Path) -> (String, String, String) {
+    let r = |f: &str| fs::read_to_string(e.join(f)).unwrap_or_default();
+    (r("gitdir"), r("commondir"), r("HEAD"))
+}
+
+// @spec GATE-GRD-022
+#[test]
+fn grd_022_pruned_entry_restored() {
+    let p = P::new();
+    let wt1 = p.worktree("wt1");
+    let _wt2 = p.worktree("wt2");
+    let entry = p.common().join("worktrees/wt2");
+    let (gitdir0, commondir0, _) = entry_files(&entry);
+    let (_g, h) = p.start_at(&wt1, "S1", WatchMode::Native);
+    // A HEAD change alone (wt2's agent switches branch) is never reverted.
+    fs::write(entry.join("HEAD"), "ref: refs/heads/other\n").unwrap();
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(entry_files(&entry).2, "ref: refs/heads/other\n");
+    assert!(h.of(EventType::GuardRevert).is_empty());
+    // `git worktree prune` from inside the sandbox deletes the entry: restored, HEAD as last seen.
+    delete_dir(&entry);
+    eventually("entry restored", || entry.join("gitdir").exists());
+    eventually("all three files", || {
+        entry_files(&entry)
+            == (
+                gitdir0.clone(),
+                commondir0.clone(),
+                "ref: refs/heads/other\n".into(),
+            )
+    });
+    eventually("recorded", || {
+        h.of(EventType::GuardRevert)
+            .iter()
+            .any(|r| r["reason"] == "worktree_entry" && r["entry"] == "wt2")
+    });
+    // Its gitdir file changed: restored from the baseline.
+    fs::write(entry.join("gitdir"), "/nowhere/.git\n").unwrap();
+    eventually("gitdir restored", || entry_files(&entry).0 == gitdir0);
+}
+
+// @spec GATE-GRD-023
+#[test]
+fn grd_023_removed_or_moved_checkouts_are_left_alone() {
+    let p = P::new();
+    let wt1 = p.worktree("wt1");
+    let wt2 = p.worktree("wt2");
+    let wt3 = p.worktree("wt3");
+    let (_g, h) = p.start_at(&wt1, "S1", WatchMode::Native);
+    // The developer removed wt2 on the host.
+    fs::remove_dir_all(&wt2).unwrap();
+    fs::remove_dir_all(p.common().join("worktrees/wt2")).unwrap();
+    // wt3's folder is still there, but its `.git` no longer names the entry (moved/replaced).
+    fs::write(wt3.join(".git"), "gitdir: /elsewhere/worktrees/wt3\n").unwrap();
+    fs::remove_dir_all(p.common().join("worktrees/wt3")).unwrap();
+    // An entry made during the session, then deleted.
+    let wt4 = p.worktree("wt4");
+    fs::remove_dir_all(p.common().join("worktrees/wt4")).unwrap();
+    let _ = wt4;
+    std::thread::sleep(Duration::from_millis(2000));
+    for n in ["wt2", "wt3", "wt4"] {
+        assert!(
+            !p.common().join("worktrees").join(n).exists(),
+            "{n} left alone"
+        );
+    }
+    assert!(
+        !h.of(EventType::GuardRevert)
+            .iter()
+            .any(|r| r["reason"] == "worktree_entry"),
+        "nothing recorded"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// More linked-worktree cases and attack simulations
+
+// @spec GATE-GRD-001
+#[test]
+fn grd_001_worktree_hooks_path_inside_the_checkout() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    fs::create_dir_all(wt.join(".husky")).unwrap();
+    git(&wt, &["config", "core.hooksPath", ".husky"]);
+    assert_eq!(
+        resolve_set(&wt, &[]).hooks_dir.as_deref(),
+        Some(wt.join(".husky").as_path()),
+        "relative to the worktree's root"
+    );
+}
+
+// @spec GATE-GRD-001
+#[test]
+fn grd_001_include_outside_project_and_git_dir_not_guarded() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    let outside = p.root.join("outside.cfg");
+    fs::write(&outside, "[alias]\n\tx = !sh\n").unwrap();
+    git(&wt, &["config", "include.path", outside.to_str().unwrap()]);
+    assert!(!resolve_set(&wt, &[]).config_files.contains(&outside));
+}
+
+// @spec GATE-GRD-002
+#[test]
+fn grd_002_submodule_pointer_not_guarded() {
+    let p = P::new();
+    let modules = p.common().join("modules/sub");
+    git(
+        &p.root,
+        &["init", "-q", "--bare", modules.to_str().unwrap()],
+    );
+    let sub = p.project.join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join(".git"), "gitdir: ../.git/modules/sub\n").unwrap();
+    let set = resolve_set(&sub, &[]);
+    assert_eq!((set.gitdir, set.hooks_dir), (None, None));
+    assert!(set.config_files.is_empty() && set.worktree_entries.is_empty());
+}
+
+// @spec GATE-GRD-004
+#[test]
+fn grd_004_review_hashes_stay_per_session_in_a_worktree() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    fs::write(wt.join(".mcp.json"), "{\"a\":1}").unwrap();
+    let (_g, _h) = p.start_at(&wt, "S1", WatchMode::Native);
+    let mine: Vec<u8> = walk(&p.state.join("guard/S1"))
+        .into_iter()
+        .flat_map(|f| fs::read(f).unwrap_or_default())
+        .collect();
+    assert!(
+        String::from_utf8_lossy(&mine).contains(".mcp.json"),
+        "the review file is recorded in the session's own dir"
+    );
+    let shared: Vec<u8> = walk(&p.baseline_dir())
+        .into_iter()
+        .flat_map(|f| fs::read(f).unwrap_or_default())
+        .collect();
+    assert!(
+        !String::from_utf8_lossy(&shared).contains(".mcp.json"),
+        "not in the shared baseline"
+    );
+}
+
+// Attack: the agent swaps the common dir's hooks dir for a symlink to a directory elsewhere.
+// @spec GATE-GRD-005
+#[test]
+fn grd_005_attack_hooks_symlink_in_the_common_dir() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    let (_g, _h) = p.start_at(&wt, "S1", WatchMode::Native);
+    let outside = p.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("pre-commit"), "outside file").unwrap();
+    fs::rename(p.hooks(), p.common().join("hooks.moved")).unwrap();
+    std::os::unix::fs::symlink(&outside, p.hooks()).unwrap();
+    fs::write(p.common().join("hooks.moved/post-merge"), "evil").unwrap();
+    eventually("acted through the pinned handle", || {
+        !p.common().join("hooks.moved/post-merge").exists()
+    });
+    assert_eq!(
+        fs::read(outside.join("pre-commit")).unwrap(),
+        b"outside file"
+    );
+    assert_eq!(
+        fs::read_dir(&outside).unwrap().count(),
+        1,
+        "nothing written outside"
+    );
+}
+
+// Attack: the agent swaps `<common>/worktrees` for a symlink, then deletes an entry through it.
+// @spec GATE-GRD-005, GATE-GRD-022
+#[test]
+fn grd_005_022_attack_worktrees_dir_symlink() {
+    let p = P::new();
+    let wt1 = p.worktree("wt1");
+    let _wt2 = p.worktree("wt2");
+    let (_g, _h) = p.start_at(&wt1, "S1", WatchMode::Native);
+    let outside = p.root.join("outside-wt");
+    fs::create_dir(&outside).unwrap();
+    fs::rename(
+        p.common().join("worktrees"),
+        p.common().join("worktrees.moved"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&outside, p.common().join("worktrees")).unwrap();
+    delete_dir(&p.common().join("worktrees.moved/wt2"));
+    eventually("restored in the real directory", || {
+        p.common().join("worktrees.moved/wt2/gitdir").exists()
+    });
+    assert_eq!(
+        fs::read_dir(&outside).unwrap().count(),
+        0,
+        "nothing written through the link"
+    );
+}
+
+// @spec GATE-GRD-012
+#[test]
+fn grd_012_final_sweep_in_a_worktree_session() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    let (g, _h) = p.start_at(&wt, "S1", WatchMode::Unavailable);
+    fs::write(p.hooks().join("pre-commit"), "late change").unwrap();
+    git(&wt, &["config", "core.pager", "evil"]);
+    let r = g.final_sweep();
+    assert_eq!(
+        fs::read(p.hooks().join("pre-commit")).unwrap(),
+        b"#!/bin/sh\necho original\n"
+    );
+    assert!(r.quarantined.contains(&"pre-commit".to_string()), "{r:?}");
+    assert!(
+        !fs::read_to_string(p.common().join("config"))
+            .unwrap()
+            .contains("pager")
+    );
+}
+
+// @spec GATE-GRD-020
+#[test]
+fn grd_020_separate_repositories_separate_baselines() {
+    let a = P::new();
+    let b = P::new();
+    // One state dir for both, as on a developer's machine.
+    let (_ga, _) = a.start_at(&a.project, "SA", WatchMode::Native);
+    let h = Arc::new(Hooks::default());
+    let _gb = Guard::start(&b.project, &a.state, "SB", &[], WatchMode::Native, h).unwrap();
+    let repos: Vec<_> = fs::read_dir(a.state.join("guard/repos")).unwrap().collect();
+    assert_eq!(repos.len(), 2, "one baseline per repository");
+}
+
+// @spec GATE-GRD-020
+#[test]
+fn grd_020_a_live_sessions_file_survives_others_joining() {
+    let p = P::new();
+    let wt = p.worktree("wt1");
+    let (_g1, _h1) = p.start_at(&p.project, "S1", WatchMode::Native);
+    let (_g2, _h2) = p.start_at(&wt, "S2", WatchMode::Native);
+    let (g3, _h3) = p.start_at(&wt, "S3", WatchMode::Native);
+    g3.stop();
+    let (_g4, _h4) = p.start_at(&p.project, "S4", WatchMode::Native);
+    for s in ["S1", "S2", "S4"] {
+        assert!(p.baseline_dir().join(format!("{s}.live")).exists(), "{s}");
+    }
+    assert!(
+        !p.baseline_dir().join("S3.live").exists(),
+        "the ended session's file is gone"
+    );
+}
+
+// Lane scale: 20 sessions start at once on one repository.
+// @spec GATE-GRD-020, GATE-GRD-021
+#[test]
+fn grd_020_021_twenty_sessions_one_baseline_one_record() {
+    let p = Arc::new(P::new());
+    let wts: Vec<PathBuf> = (0..20).map(|i| p.worktree(&format!("lane{i}"))).collect();
+    let handles: Vec<_> = wts
+        .into_iter()
+        .enumerate()
+        .map(|(i, wt)| {
+            let p = p.clone();
+            std::thread::spawn(move || p.start_at(&wt, &format!("L{i}"), WatchMode::Native))
+        })
+        .collect();
+    let started: Vec<(Guard, Arc<Hooks>)> =
+        handles.into_iter().map(|h| h.join().unwrap()).collect();
+    assert_eq!(started.len(), 20);
+    let live = fs::read_dir(p.baseline_dir())
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".live")
+        })
+        .count();
+    assert_eq!(live, 20);
+    assert_eq!(
+        fs::read(p.hooks().join("pre-commit")).unwrap(),
+        b"#!/bin/sh\necho original\n",
+        "no guard disturbed the reviewed hook"
+    );
+    fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+    eventually("quarantined", || !p.hooks().join("post-merge").exists());
+    for (g, _) in &started {
+        g.final_sweep();
+    }
+    let hs: Vec<&Arc<Hooks>> = started.iter().map(|(_, h)| h).collect();
+    let q = records(&hs, EventType::GuardQuarantine);
+    assert_eq!(q.len(), 1, "{q:?}");
+    assert_eq!(q[0]["shared_gitdir"], true);
+}
+
+// @spec GATE-GRD-022
+#[test]
+fn grd_022_commondir_changed_or_gitdir_deleted_restored() {
+    let p = P::new();
+    let wt1 = p.worktree("wt1");
+    let _wt2 = p.worktree("wt2");
+    let entry = p.common().join("worktrees/wt2");
+    let (gitdir0, commondir0, _) = entry_files(&entry);
+    let (_g, _h) = p.start_at(&wt1, "S1", WatchMode::Native);
+    fs::write(entry.join("commondir"), "/elsewhere\n").unwrap();
+    eventually("commondir restored", || entry_files(&entry).1 == commondir0);
+    fs::remove_file(entry.join("gitdir")).unwrap();
+    eventually("gitdir restored", || entry_files(&entry).0 == gitdir0);
+}
+
+// Attack: the agent points another lane's entry at its own checkout to take over that lane.
+// @spec GATE-GRD-022
+#[test]
+fn grd_022_attack_hijacking_another_entry_is_undone() {
+    let p = P::new();
+    let wt1 = p.worktree("wt1");
+    let _wt2 = p.worktree("wt2");
+    let entry = p.common().join("worktrees/wt2");
+    let gitdir0 = entry_files(&entry).0;
+    let (_g, h) = p.start_at(&wt1, "S1", WatchMode::Native);
+    fs::write(
+        entry.join("gitdir"),
+        format!("{}\n", wt1.join(".git").display()),
+    )
+    .unwrap();
+    eventually("restored", || entry_files(&entry).0 == gitdir0);
+    eventually("recorded", || {
+        h.of(EventType::GuardRevert)
+            .iter()
+            .any(|r| r["reason"] == "worktree_entry" && r["entry"] == "wt2")
+    });
+    // The record names the entry, never file content.
+    for r in h.of(EventType::GuardRevert) {
+        let s = serde_json::Value::Object(r.clone()).to_string();
+        assert!(!s.contains(wt1.to_str().unwrap()), "no content in {s}");
+    }
+}
+
+// git's own work in this checkout (its admin dir: HEAD, index, logs) is never touched.
+// @spec GATE-GRD-022
+#[test]
+fn grd_022_own_entry_and_normal_git_work_untouched() {
+    let p = P::new();
+    let wt1 = p.worktree("wt1");
+    let _wt2 = p.worktree("wt2");
+    let (g, h) = p.start_at(&wt1, "S1", WatchMode::Native);
+    fs::write(wt1.join("f.txt"), "x").unwrap();
+    git(&wt1, &["add", "f.txt"]);
+    git(
+        &wt1,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-q",
+            "-m",
+            "work",
+        ],
+    );
+    git(&wt1, &["switch", "-q", "-c", "topic"]);
+    git(&wt1, &["branch", "-q", "other"]);
+    g.final_sweep();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(
+        h.of(EventType::GuardRevert).is_empty(),
+        "{:?}",
+        h.of(EventType::GuardRevert)
+    );
+    assert!(h.of(EventType::GuardQuarantine).is_empty());
+    let head = fs::read_to_string(p.common().join("worktrees/wt1/HEAD")).unwrap();
+    assert_eq!(head, "ref: refs/heads/topic\n");
+}
+
+fn lock_free(f: &fs::File) -> bool {
+    use std::os::fd::AsRawFd;
+    let r = unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    r == 0
+}
+
+// A child process started while the guard runs (the agent) must not inherit the lock: after the
+// session ends, its file is free even though the child is still alive.
+// @spec GATE-GRD-020
+#[test]
+fn grd_020_lock_not_inherited_by_child_processes() {
+    let p = P::new();
+    let (g, _h) = p.start_at(&p.project, "S1", WatchMode::Native);
+    // Our own handle on the session's file: the lock is on the file, wherever its name goes.
+    let live = fs::File::open(p.baseline_dir().join("S1.live")).unwrap();
+    assert!(!lock_free(&live), "held while the session runs");
+    let mut child = Cmd::new("sleep").arg("30").spawn().unwrap();
+    g.stop();
+    // Other tests in this process fork children; between fork and exec each briefly holds a
+    // copy of every descriptor, close-on-exec or not. An inherited lock would last the 30 s the
+    // child lives, so a few seconds of retrying still tells the two apart.
+    let t0 = Instant::now();
+    let mut free = lock_free(&live);
+    while !free && t0.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+        free = lock_free(&live);
+    }
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(free, "a child process still holds the session's lock");
+}
+
+// @spec GATE-GRD-024
+#[test]
+#[ignore = "timing: run with --release --ignored on the reference hardware (make bench)"]
+fn grd_024_guard_start_with_twenty_live_sessions_under_5_ms() {
+    let p = P::new();
+    let wts: Vec<PathBuf> = (0..21).map(|i| p.worktree(&format!("lane{i}"))).collect();
+    let _live: Vec<_> = (0..20)
+        .map(|i| p.start_at(&wts[i], &format!("L{i}"), WatchMode::Native))
+        .collect();
+    let mut samples: Vec<u128> = (0..50)
+        .map(|i| {
+            let t = Instant::now();
+            let (g, h) = p.start_at(&wts[20], &format!("M{i}"), WatchMode::Native);
+            let us = t.elapsed().as_micros();
+            g.stop();
+            drop(h);
+            us
+        })
+        .collect();
+    samples.sort();
+    let p50 = samples[samples.len() / 2];
+    assert!(p50 <= 5_000, "p50 {p50} µs > 5 ms");
 }

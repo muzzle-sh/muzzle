@@ -62,6 +62,11 @@ Terms used throughout:
 - [x] **CRED-ENV-006**: When variables were removed by CRED-ENV-003 without a credential binding, the system shall print one stderr line naming them and `[env] pass`.
 - [x] **CRED-ENV-007**: Before spawning any process, and while muzzle is single-threaded, the system shall overwrite with zero bytes, in place in muzzle's original environment block, the value of every variable removed by CRED-ENV-001 to CRED-ENV-003. It shall not use environment setters that copy the block.
 
+## Credential-Bearing Config Files
+
+- [x] **CRED-CFG-001**: Where the system stages a session copy of a tool's config from a directory that holds a protected path (`GH_CONFIG_DIR`, `CARGO_HOME`, `DOCKER_CONFIG`; CLI-BASE-002, CLI-BASE-008, CLI-BASE-013 to CLI-BASE-019), it shall read the source in the supervisor before the agent starts, shall not grant the agent read on any protected path to do so, and shall write the copy only under `{tmp}`.
+- [x] **CRED-CFG-002**: No staged session config shall contain Docker's `auths`, `credsStore`, `credHelpers`, `HttpHeaders` or `proxies`, any file from Docker's `contexts/tls`, `gh`'s `hosts.yml`, or Cargo's `credentials.toml` or `credentials`.
+
 ## Placeholders
 
 - [x] **CRED-PH-001**: The system shall form each credential's placeholder as `<prefix>muzzle_<name>_<s>`, where `<s>` is the first 128 bits of HMAC-SHA256 over the credential name, keyed with the user's placeholder key, encoded as 22 base62 characters.

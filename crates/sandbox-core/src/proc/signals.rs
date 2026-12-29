@@ -2,6 +2,7 @@
 
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Signals the supervisor blocks before creating any thread and receives synchronously.
@@ -43,9 +44,37 @@ pub fn block_supervisor_signals() -> io::Result<()> {
 }
 
 /// Receives the blocked supervisor signals synchronously (`signalfd` on Linux, `kqueue`
-/// `EVFILT_SIGNAL` on macOS).
+/// `EVFILT_SIGNAL` on macOS). It also wakes on its [`Waker`] and, on macOS, on descriptors
+/// added with [`SignalWaiter::watch_fd`], so a supervise loop can block until something happens.
 pub struct SignalWaiter {
     fd: OwnedFd,
+    wake_r: OwnedFd,
+    wake_w: Arc<OwnedFd>,
+}
+
+/// Wakes a [`SignalWaiter`] from another thread: its next (or current) wait returns at once.
+#[derive(Clone)]
+pub struct Waker(Arc<OwnedFd>);
+
+impl Waker {
+    pub fn wake(&self) {
+        // A full pipe already holds a pending wake-up.
+        let _ = unsafe { libc::write(self.0.as_raw_fd(), b"w".as_ptr().cast(), 1) };
+    }
+}
+
+fn wake_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut p = [0; 2];
+    if unsafe { libc::pipe(p.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    for fd in p {
+        unsafe {
+            libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+            libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
+        }
+    }
+    Ok(unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) })
 }
 
 impl SignalWaiter {
@@ -57,8 +86,12 @@ impl SignalWaiter {
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let (wake_r, wake_w) = wake_pipe()?;
             Ok(SignalWaiter {
-                fd: unsafe { OwnedFd::from_raw_fd(fd) },
+                fd,
+                wake_r,
+                wake_w: Arc::new(wake_w),
             })
         }
         #[cfg(target_os = "macos")]
@@ -69,7 +102,8 @@ impl SignalWaiter {
             }
             let fd = unsafe { OwnedFd::from_raw_fd(kq) };
             unsafe { libc::fcntl(kq, libc::F_SETFD, libc::FD_CLOEXEC) };
-            let changes: Vec<libc::kevent> = SUPERVISOR_SIGNALS
+            let (wake_r, wake_w) = wake_pipe()?;
+            let mut changes: Vec<libc::kevent> = SUPERVISOR_SIGNALS
                 .iter()
                 .map(|s| libc::kevent {
                     ident: *s as usize,
@@ -80,6 +114,7 @@ impl SignalWaiter {
                     udata: std::ptr::null_mut(),
                 })
                 .collect();
+            changes.push(read_filter(wake_r.as_raw_fd()));
             let r = unsafe {
                 libc::kevent(
                     kq,
@@ -93,24 +128,68 @@ impl SignalWaiter {
             if r < 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(SignalWaiter { fd })
+            Ok(SignalWaiter {
+                fd,
+                wake_r,
+                wake_w: Arc::new(wake_w),
+            })
         }
     }
-    /// The descriptor to poll for readability.
+    /// A handle other threads use to cut the current or next wait short.
+    pub fn waker(&self) -> Waker {
+        Waker(self.wake_w.clone())
+    }
+    /// Also wake when `fd` turns readable (macOS: another kqueue, such as the tracker's).
+    #[cfg(target_os = "macos")]
+    pub fn watch_fd(&self, fd: RawFd) -> io::Result<()> {
+        let ch = read_filter(fd);
+        let r =
+            unsafe { libc::kevent(self.fd(), &ch, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        if r < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    fn drain_wake(&self) {
+        let mut b = [0u8; 64];
+        while unsafe { libc::read(self.wake_r.as_raw_fd(), b.as_mut_ptr().cast(), b.len()) } > 0 {}
+    }
+    /// The signal descriptor (macOS: the kqueue, which also reports wake-ups and watched
+    /// descriptors), to poll for readability.
     pub fn fd(&self) -> RawFd {
         self.fd.as_raw_fd()
     }
-    /// The next pending supervisor signal, waiting at most `timeout`.
+    /// Every descriptor that ends a wait: poll these alongside others to wait for either.
+    pub fn poll_fds(&self) -> Vec<RawFd> {
+        #[cfg(target_os = "linux")]
+        return vec![self.fd(), self.wake_r.as_raw_fd()];
+        #[cfg(target_os = "macos")]
+        return vec![self.fd()];
+    }
+    /// The next pending supervisor signal, waiting at most `timeout`. Returns `None` on timeout
+    /// and also, early, when woken ([`Waker`]) or when a watched descriptor turns readable.
     pub fn next(&mut self, timeout: Duration) -> io::Result<Option<libc::c_int>> {
         #[cfg(target_os = "linux")]
         {
-            let mut p = libc::pollfd {
-                fd: self.fd(),
-                events: libc::POLLIN,
-                revents: 0,
+            let mut p = [
+                libc::pollfd {
+                    fd: self.fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+                libc::pollfd {
+                    fd: self.wake_r.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
+            ];
+            let r = unsafe {
+                libc::poll(
+                    p.as_mut_ptr(),
+                    2,
+                    timeout.as_millis().min(i32::MAX as u128) as i32,
+                )
             };
-            let r =
-                unsafe { libc::poll(&mut p, 1, timeout.as_millis().min(i32::MAX as u128) as i32) };
             if r < 0 {
                 let e = io::Error::last_os_error();
                 return if e.kind() == io::ErrorKind::Interrupted {
@@ -120,6 +199,12 @@ impl SignalWaiter {
                 };
             }
             if r == 0 {
+                return Ok(None);
+            }
+            if p[1].revents != 0 {
+                self.drain_wake();
+            }
+            if p[0].revents == 0 {
                 return Ok(None);
             }
             let mut info: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
@@ -159,6 +244,12 @@ impl SignalWaiter {
             if r == 0 {
                 return Ok(None);
             }
+            if ev.filter != libc::EVFILT_SIGNAL {
+                if ev.ident as RawFd == self.wake_r.as_raw_fd() {
+                    self.drain_wake();
+                }
+                return Ok(None);
+            }
             let sig = ev.ident as libc::c_int;
             // The signal stays pending while blocked; consume it so it isn't delivered later.
             unsafe {
@@ -174,6 +265,18 @@ impl SignalWaiter {
             }
             Ok(Some(sig))
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn read_filter(fd: RawFd) -> libc::kevent {
+    libc::kevent {
+        ident: fd as usize,
+        filter: libc::EVFILT_READ,
+        flags: libc::EV_ADD,
+        fflags: 0,
+        data: 0,
+        udata: std::ptr::null_mut(),
     }
 }
 

@@ -88,6 +88,7 @@ pub struct Degraded;
 enum Msg {
     Event(Event),
     Secret(String, Vec<u8>),
+    Name(String, String),
     Seal(Event, Sender<SealOutcome>),
 }
 
@@ -134,6 +135,12 @@ impl AuditHandle {
         let _ = self.tx.send(Msg::Secret(name.to_string(), value.to_vec()));
     }
 
+    /// The session's current name and description, for its index entry (DASH-NAME-005).
+    // @spec DASH-NAME-005
+    pub fn set_name(&self, name: &str, desc: &str) {
+        let _ = self.tx.send(Msg::Name(name.to_string(), desc.to_string()));
+    }
+
     /// Whether the session is degraded (AUD-FAIL-002). Never reverts to false.
     pub fn is_degraded(&self) -> bool {
         self.shared.degraded.load(Ordering::SeqCst)
@@ -169,6 +176,8 @@ struct Watch {
     busy: Mutex<Option<Instant>>,
     fired: AtomicBool,
     stop: AtomicBool,
+    /// The watchdog thread, unparked when a call starts so it sleeps only while idle.
+    thread: Mutex<Option<thread::Thread>>,
 }
 
 struct Slot {
@@ -211,6 +220,9 @@ struct State {
     watch: Arc<Watch>,
     shared: Arc<Shared>,
     timeouts_noted: u64,
+    /// The session's name and description, for its index entry (DASH-NAME-005).
+    name: String,
+    desc: String,
 }
 
 fn decision(data: &Map<String, Value>) -> String {
@@ -409,6 +421,9 @@ impl State {
         let required = self.sinks[i].sink.required();
         if required {
             *self.watch.busy.lock().unwrap() = Some(Instant::now());
+            if let Some(t) = &*self.watch.thread.lock().unwrap() {
+                t.unpark();
+            }
         }
         let r = f(self.sinks[i].sink.as_mut());
         *self.watch.busy.lock().unwrap() = None;
@@ -496,6 +511,10 @@ impl State {
         match m {
             Msg::Event(e) => self.on_event(e),
             Msg::Secret(n, v) => self.scrubber.add_secret(&n, &v),
+            Msg::Name(n, d) => {
+                self.name = n;
+                self.desc = d;
+            }
             Msg::Seal(e, reply) => return Some((e, reply)),
         }
         None
@@ -555,6 +574,8 @@ impl State {
             end: SystemTime::now(),
             status,
             final_hash: r.hash,
+            name: self.name.clone(),
+            desc: self.desc.clone(),
         };
         if let Err(e) = append_index(&self.sessions_dir, &entry) {
             self.notice(format!(
@@ -578,7 +599,9 @@ impl State {
 
     fn run(mut self, rx: Receiver<Msg>) {
         const BATCH_WINDOW: Duration = Duration::from_millis(1);
-        const TICK: Duration = Duration::from_millis(25);
+        // Every message wakes the writer; the tick only bounds how late a producer's enqueue
+        // timeout (AUD-WR-003) is recorded when no message follows it.
+        const TICK: Duration = Duration::from_secs(1);
         loop {
             let wait = match &self.run {
                 Some(r) => r
@@ -676,6 +699,8 @@ impl AuditWriter {
             watch: watch.clone(),
             shared: shared.clone(),
             timeouts_noted: 0,
+            name: String::new(),
+            desc: String::new(),
         };
         let head = st.make(&header);
         st.seq = 1;
@@ -714,6 +739,8 @@ impl AuditWriter {
                     end: SystemTime::now(),
                     status: SealStatus::Aborted,
                     final_hash: r.hash,
+                    name: String::new(),
+                    desc: String::new(),
                 };
                 let _ = append_index(&st.sessions_dir, &entry);
             }
@@ -732,20 +759,24 @@ impl AuditWriter {
             let watch = watch.clone();
             let shared = shared.clone();
             let limit = cfg.watchdog;
-            let poll = (limit / 8).clamp(Duration::from_millis(1), Duration::from_millis(25));
             thread::Builder::new()
                 .name("muzzle-audit-watchdog".into())
                 .spawn(move || {
+                    // Parked rather than asleep: a call starting unparks it, so it sleeps while no
+                    // call runs and wakes once at a running call's limit; stopping unparks it too,
+                    // so the seal never waits on it.
                     while !watch.stop.load(Ordering::SeqCst) {
-                        // Parked rather than asleep, so stopping unparks it at once and the
-                        // seal doesn't wait out a poll interval.
-                        thread::park_timeout(poll);
                         let busy = *watch.busy.lock().unwrap();
-                        if let Some(t) = busy
-                            && t.elapsed() > limit
-                        {
-                            watch.fired.store(true, Ordering::SeqCst);
-                            shared.degraded.store(true, Ordering::SeqCst);
+                        match busy {
+                            None => thread::park(),
+                            Some(t) if t.elapsed() > limit => {
+                                watch.fired.store(true, Ordering::SeqCst);
+                                shared.degraded.store(true, Ordering::SeqCst);
+                                thread::park();
+                            }
+                            Some(t) => thread::park_timeout(
+                                limit.saturating_sub(t.elapsed()) + Duration::from_millis(1),
+                            ),
                         }
                     }
                 })
@@ -753,6 +784,7 @@ impl AuditWriter {
                     message: e.to_string(),
                 })?
         };
+        *watch.thread.lock().unwrap() = Some(wd.thread().clone());
         let thread = thread::Builder::new()
             .name("muzzle-audit-writer".into())
             .spawn(move || st.run(rx))

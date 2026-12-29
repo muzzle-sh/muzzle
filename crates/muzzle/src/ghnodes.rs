@@ -21,6 +21,7 @@ pub const QUERY: &str = "query($ids:[ID!]!){nodes(ids:$ids){__typename \
     ... on Label{repository{nameWithOwner}} \
     ... on Milestone{repository{nameWithOwner}} \
     ... on PullRequestReviewThread{repository{nameWithOwner}} \
+    ... on PullRequest{headRefName headRefOid headRepository{nameWithOwner}} \
     ... on Actor{login} ... on Team{slug}}}";
 
 /// The request body for `ids`.
@@ -53,6 +54,41 @@ pub fn parse(answer: &[u8], ids: &[String]) -> Option<HashMap<String, Owner>> {
     Some(out)
 }
 
+/// The head of each pull request in GitHub's answer (GATE-GQL-008); other nodes are absent.
+/// `None` if the answer isn't usable.
+pub fn pr_heads(
+    answer: &[u8],
+    ids: &[String],
+) -> Option<HashMap<String, sandbox_core::gate::push::PrHead>> {
+    let v: serde_json::Value = serde_json::from_slice(answer).ok()?;
+    let nodes = v.get("data")?.get("nodes")?.as_array()?;
+    if nodes.len() != ids.len() {
+        return None;
+    }
+    let mut out = HashMap::new();
+    for (id, n) in ids.iter().zip(nodes) {
+        if n.get("__typename").and_then(|t| t.as_str()) != Some("PullRequest") {
+            continue;
+        }
+        let s = |k: &str| n.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let head_repo = n
+            .get("headRepository")
+            .and_then(|r| r.get("nameWithOwner"))
+            .and_then(|x| x.as_str())
+            .unwrap_or("")
+            .to_string();
+        out.insert(
+            id.clone(),
+            sandbox_core::gate::push::PrHead {
+                head_repo,
+                head_ref: s("headRefName"),
+                head_oid: s("headRefOid"),
+            },
+        );
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -73,5 +109,41 @@ mod tests {
         assert_eq!(m["X_4"], Owner::Unknown);
         assert!(parse(br#"{"data":{"nodes":[]}}"#, &ids).is_none());
         assert!(parse(b"not json", &ids).is_none());
+    }
+
+    // @spec GATE-GQL-008
+    #[test]
+    fn pull_request_heads_from_an_answer() {
+        assert!(
+            QUERY.contains(
+                "... on PullRequest{headRefName headRefOid headRepository{nameWithOwner}}"
+            )
+        );
+        let ids: Vec<String> = ["PR_1", "PR_2", "I_3", "PR_4"].map(String::from).to_vec();
+        let a = br#"{"data":{"nodes":[
+            {"__typename":"PullRequest","repository":{"nameWithOwner":"acme/app"},
+             "headRefName":"feat","headRefOid":"abc","headRepository":{"nameWithOwner":"acme/app"}},
+            {"__typename":"PullRequest","repository":{"nameWithOwner":"acme/app"},
+             "headRefName":"x","headRefOid":"def","headRepository":null},
+            {"__typename":"Issue","repository":{"nameWithOwner":"acme/app"}},
+            null]}}"#;
+        let h = pr_heads(a, &ids).unwrap();
+        assert_eq!(
+            h["PR_1"],
+            sandbox_core::gate::push::PrHead {
+                head_repo: "acme/app".into(),
+                head_ref: "feat".into(),
+                head_oid: "abc".into(),
+            }
+        );
+        // A deleted fork has no head repository: an empty name, which never counts as own.
+        assert_eq!(h["PR_2"].head_repo, "");
+        assert!(!h.contains_key("I_3") && !h.contains_key("PR_4"));
+        // Owners still parse from the same answer.
+        assert_eq!(
+            parse(a, &ids).unwrap()["PR_1"],
+            Owner::Repo("acme/app".into())
+        );
+        assert!(pr_heads(br#"{"data":{"nodes":[]}}"#, &ids).is_none());
     }
 }

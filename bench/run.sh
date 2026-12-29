@@ -82,6 +82,12 @@ main() {
     wait "$pid" 2>/dev/null || true
     rss_mb=$(awk -v k="$rss_kb" 'BEGIN { printf "%.1f", k / 1024 }')
 
+    # Idle CPU and RSS of the long-running processes: a session, a detached supervisor with a
+    # full history, the dash, `muzzle attach` and the supervisor while attached (bench/idle.py).
+    idle_json=$(python3 -I "$root/bench/idle.py" "$muzzle" "$work/proj")
+    cd "$work/proj"
+    idle_get() { printf '%s' "$idle_json" | python3 -I -c "import json,sys; print(json.load(sys.stdin)['$1'])"; }
+
     # Real workloads on offline fixtures, with and without muzzle.
     cargo_pct=skipped npm_pct=skipped
     if command -v cargo >/dev/null; then
@@ -106,12 +112,13 @@ main() {
  "comparison": {"docker_ms": "$docker_ms", "vm_ms": "$vm_ms"},
  "latency": {$lat_tunnel, $lat_intercept, $lat_scrub},
  "idle_rss_mb": $rss_mb,
+ "idle": $idle_json,
  "workload": {"cargo_build_overhead_pct": "$cargo_pct", "npm_ci_overhead_pct": "$npm_pct"},
  "fork_storm_ms": "$fork_ms"}
 JSON
     echo "| Benchmark | Result | Bar |"
     echo "|---|---|---|"
-    echo "| pre-spawn setup p50 (warm) | ${warm_p50} ms | < 1.5 ms |"
+    echo "| pre-spawn setup p50 (warm) | ${warm_p50} ms | < 5 ms |"
     echo "| pre-spawn setup p95 (warm) | ${warm_p95} ms | |"
     echo "| pre-spawn setup p50 (cold) | ${cold_p50} ms | |"
     echo "| end-to-end delta to the agent's exec, p50 / p95 | ${exec_p50} / ${exec_p95} ms | published |"
@@ -120,6 +127,9 @@ JSON
     echo "| VM (Lima / Firecracker) true | ${vm_ms} ms | reported |"
     echo "| added latency (tunnel, intercept, scrub) | {$lat_tunnel, $lat_intercept, $lat_scrub} | p99 < 1 ms |"
     echo "| idle rss | ${rss_mb} MB | < 15 MB |"
+    echo "| idle CPU: session / detached / attached supervisor | $(idle_get session_cpu_pct) / $(idle_get detached_cpu_pct) / $(idle_get attached_supervisor_cpu_pct) % | < 1 % each |"
+    echo "| idle CPU: dash / muzzle attach | $(idle_get dash_cpu_pct) / $(idle_get attach_cpu_pct) % | < 1 % each |"
+    echo "| idle RSS: detached with full history / dash / muzzle attach | $(idle_get detached_rss_mb) / $(idle_get dash_rss_mb) / $(idle_get attach_rss_mb) MB | < 15 / 30 / 15 MB |"
     echo "| cargo build overhead | ${cargo_pct} % | reported |"
     echo "| npm ci overhead | ${npm_pct} % | reported |"
     echo "| fork storm (macOS) | ${fork_ms} ms | reported |"

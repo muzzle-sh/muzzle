@@ -649,6 +649,67 @@ fn file_009_push_repos_are_host_slash_path_globs() {
     }
 }
 
+// @spec POL-FILE-009
+#[test]
+fn file_009_ci_paths_are_relative_globs() {
+    // Any layer may declare them (they only tighten).
+    for layer in [User, Project, Managed] {
+        let body = "[gating]\nci_paths = [\"ci/**\", \"Jenkinsfile\", \"**/Jenkinsfile\", \".circleci/config.yml\", \"deploy/*.yml\", \".github/workflows/**\"]\n";
+        let l = if layer == Managed {
+            accepts(layer, &bundle(body))
+        } else {
+            accepts(layer, body)
+        };
+        let v: Vec<&str> = l.gating.ci_paths.iter().map(|r| r.value.as_str()).collect();
+        assert_eq!(
+            v,
+            [
+                "ci/**",
+                "Jenkinsfile",
+                "**/Jenkinsfile",
+                ".circleci/config.yml",
+                "deploy/*.yml",
+                ".github/workflows/**"
+            ],
+            "{layer:?}"
+        );
+    }
+    accepts(User, "[gating]\nci_paths = []\n");
+    for bad in [
+        "",
+        "/ci/**",
+        "/",
+        "a/../b",
+        "../a",
+        "..",
+        "./a",
+        "a/./b",
+        ".",
+        "a//b",
+        "a/",
+        "a\\\\b",
+        "a\\u0000b",
+    ] {
+        rejects(
+            User,
+            &format!("[gating]\nci_paths = [\"{bad}\"]\n"),
+            "POL-FILE-009",
+        );
+    }
+    // Not a list of strings; duplicates.
+    for (body, spec) in [
+        ("[gating]\nci_paths = \"ci/**\"\n", "POL-FILE-001"),
+        ("[gating]\nci_paths = [1]\n", "POL-FILE-001"),
+        (
+            "[gating]\nci_paths = [\"ci/**\", \"ci/**\"]\n",
+            "POL-FILE-005",
+        ),
+    ] {
+        let e = parse(User, body).expect_err(body);
+        assert_eq!(e.spec, spec, "{body}: {e}");
+    }
+}
+
 // ---------------------------------------------------------------- POL-MGD-006
 
 // @spec POL-MGD-006
@@ -660,7 +721,7 @@ fn managed_bundle_top_level_allowlist() {
             "version = 1\nextends = [\"rust\"]\n[filesystem]\nread = [\"/opt/x\"]\n[network]\nallow = [\"corp.example\"]\n\
              [[credentials]]\nname = \"corp\"\nsource = \"env:CORP_TOKEN\"\ndestinations = [\"corp.example\"]\n\
              [[gate]]\nid = \"corp-gate\"\nmatch = { host = \"corp.example\" }\naction = \"prompt\"\n\
-             [gating]\ngit_hosts = [\"git.corp.example\"]\nprotected_refs = [\"refs/heads/main\"]\n\
+             [gating]\ngit_hosts = [\"git.corp.example\"]\nprotected_refs = [\"refs/heads/main\"]\nci_paths = [\"deploy/**\"]\n\
              [guard]\nreview_paths = [\"x/**\"]\n[env]\npass = [\"X\"]\n[ipc]\nposix_shm = false\n",
         ),
     );
@@ -1239,4 +1300,113 @@ fn reference_examples_parse() {
         n += 1;
     }
     assert!(n >= 8, "{n} examples");
+}
+
+// ---------------------------------------------------------------------------------------------
+// [dash] prompt_timeout (DASH-PR-006)
+
+// @spec POL-FILE-008, DASH-PR-006
+#[test]
+fn dash_prompt_timeout_is_user_only() {
+    let body = "[dash]\nprompt_timeout = 300\n";
+    assert_eq!(
+        accepts(User, body).dash_prompt_timeout.map(|r| r.value),
+        Some(300)
+    );
+    rejects(Managed, &bundle(body), "POL-FILE-008");
+    rejects(Preset, body, "POL-FILE-008");
+    let e = parse(Project, body).expect_err("project layer");
+    assert!(e.spec == "POL-PROJ-008" || e.spec == "POL-FILE-008", "{e}");
+}
+
+// @spec POL-FILE-009
+#[test]
+fn dash_prompt_timeout_range_is_10_to_3600() {
+    for n in [10, 11, 300, 600, 601, 3599, 3600] {
+        assert_eq!(
+            accepts(User, &format!("[dash]\nprompt_timeout = {n}\n"))
+                .dash_prompt_timeout
+                .map(|r| r.value),
+            Some(n),
+            "{n}"
+        );
+    }
+    for bad in [
+        "9", "0", "-1", "3601", "100000", "300.0", "\"300\"", "true", "[300]",
+    ] {
+        rejects(
+            User,
+            &format!("[dash]\nprompt_timeout = {bad}\n"),
+            "POL-FILE-009",
+        );
+    }
+}
+
+#[test]
+fn dash_table_has_no_other_keys() {
+    rejects(User, "[dash]\ntimeout = 300\n", "POL-FILE-001");
+    rejects(
+        User,
+        "[dash]\nprompt_timeout = 300\nextra = 1\n",
+        "POL-FILE-001",
+    );
+    // An empty table is fine and sets nothing.
+    assert_eq!(accepts(User, "[dash]\n").dash_prompt_timeout, None);
+}
+
+#[test]
+fn dash_and_gating_timeouts_are_independent() {
+    let l = accepts(
+        User,
+        "[gating]\nprompt_timeout = 600\n[dash]\nprompt_timeout = 3600\n",
+    );
+    assert_eq!(l.gating.prompt_timeout.map(|r| r.value), Some(600));
+    assert_eq!(l.dash_prompt_timeout.map(|r| r.value), Some(3600));
+    // The gating cap is still 600.
+    rejects(User, "[gating]\nprompt_timeout = 3600\n", "POL-FILE-009");
+}
+
+// ---------------------------------------------------------------------------------------------
+// [dash] detach_key (DASH-ATT-013): kept as written; the attaching client checks it, so a bad
+// value never stops a session from starting.
+
+// @spec DASH-ATT-013, POL-FILE-008
+#[test]
+fn dash_detach_key_is_user_only_and_kept_verbatim() {
+    for v in ["ctrl-]", "ctrl-a", "ctrl-c", "alt-x", "", "Ctrl-]", "日本"] {
+        let body = format!("[dash]\ndetach_key = {}\n", toml_str(v));
+        assert_eq!(
+            accepts(User, &body).dash_detach_key.as_deref(),
+            Some(v),
+            "{v:?}"
+        );
+    }
+    let body = "[dash]\ndetach_key = \"ctrl-]\"\n";
+    rejects(Managed, &bundle(body), "POL-FILE-008");
+    rejects(Preset, body, "POL-FILE-008");
+    let e = parse(Project, body).expect_err("project layer");
+    assert!(e.spec == "POL-PROJ-008" || e.spec == "POL-FILE-008", "{e}");
+}
+
+#[test]
+fn dash_detach_key_and_prompt_timeout_together() {
+    let l = accepts(
+        User,
+        "[dash]\nprompt_timeout = 300\ndetach_key = \"ctrl-b\"\n",
+    );
+    assert_eq!(l.dash_prompt_timeout.map(|r| r.value), Some(300));
+    assert_eq!(l.dash_detach_key.as_deref(), Some("ctrl-b"));
+    let l = accepts(User, "[dash]\ndetach_key = \"ctrl-b\"\n");
+    assert_eq!(l.dash_prompt_timeout, None);
+    assert_eq!(accepts(User, "[dash]\n").dash_detach_key, None);
+    // Unknown keys are still refused alongside it.
+    rejects(
+        User,
+        "[dash]\ndetach_key = \"ctrl-b\"\nextra = 1\n",
+        "POL-FILE-001",
+    );
+}
+
+fn toml_str(s: &str) -> String {
+    toml::Value::String(s.into()).to_string()
 }

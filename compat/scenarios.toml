@@ -206,8 +206,8 @@ command = "gh api rate_limit --jq .resources.core.limit"
 name = "curl intercepted and tunneled"
 modes = ["live"]
 requires = ["curl"]
-policy = 'network.allow = ["example.com"]'
-command = "curl -fsS -o /dev/null https://example.com/"
+policy = 'network.allow = ["index.crates.io"]'
+command = "curl -fsS -o /dev/null https://index.crates.io/config.json"
 
 [[scenario]]
 name = "curl to an unlisted host is denied"
@@ -307,17 +307,88 @@ command = "node -e \"require('http').get('http://example.com/',()=>process.exit(
 denied_with = ["EPERM", "EACCES"]
 
 [[scenario]]
-name = "jvm without proxy flags fails with a clean connection error"
+name = "jvm to an unlisted host is refused by the proxy"
 modes = ["live"]
 requires = ["java"]
 # A JDK under the home folder (SDKMAN, GitHub's tool cache via JAVA_HOME) can't start in a
 # session until there is a Java preset; this scenario needs a system-wide JDK.
 probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
 expect = "deny"
-# Prints the cause chain: a stack trace alone hides why the connection failed. Java resolves names
-# itself, so blocked direct DNS shows as UnknownHostException; a blocked connect as a permission error.
+# Prints the cause chain: a stack trace alone hides why the connection failed. The session's
+# JAVA_TOOL_OPTIONS point the JVM at the proxy, which refuses the unlisted host's CONNECT; a JVM
+# that ignored them would hit the sandbox instead (DNS or connect refused).
 command = "printf 'public class T{public static void main(String[] a){try{new java.net.URL(\"https://example.com/\").openStream();}catch(Exception e){for(Throwable t=e;t!=null;t=t.getCause())System.out.println(\"JVM-ERROR \"+t);System.exit(1);}}}' > T.java && java T.java"
-denied_with = ["java.net.UnknownHostException", "Operation not permitted", "Permission denied"]
+denied_with = ["Unable to tunnel through proxy. Proxy returns \"HTTP/1.1 403", "java.net.UnknownHostException", "Operation not permitted", "Permission denied"]
+
+[[scenario]]
+name = "java: ./mvnw package with Maven 3.9.11, registries preset"
+modes = ["live"]
+requires = ["java", "mvn", "curl"]
+# REL-COMPAT-011. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["registries"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "sh {repo}/compat/maven-wrapper.sh 3.9.11"
+
+[[scenario]]
+name = "java: ./mvnw package with Maven 3.9.11, java preset"
+modes = ["live"]
+requires = ["java", "mvn", "curl"]
+# REL-COMPAT-011. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["java"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "sh {repo}/compat/maven-wrapper.sh 3.9.11"
+
+[[scenario]]
+name = "java: ./mvnw package with the newest Maven 3, registries preset"
+modes = ["live"]
+requires = ["java", "mvn", "curl"]
+# REL-COMPAT-011. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["registries"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "sh {repo}/compat/maven-wrapper.sh newest"
+
+[[scenario]]
+name = "java: ./mvnw package with the newest Maven 3, java preset"
+modes = ["live"]
+requires = ["java", "mvn", "curl"]
+# REL-COMPAT-011. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["java"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "sh {repo}/compat/maven-wrapper.sh newest"
+
+[[scenario]]
+name = "java: plain HttpURLConnection and HttpClient without proxy credentials, registries preset"
+modes = ["live"]
+requires = ["java"]
+# REL-COMPAT-012. A plain JVM never sends the proxy token; the proxy serves it because the
+# connection comes from the session's sandbox (EGR-AUTH-007, MAC-NET-008).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["registries"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "java {repo}/compat/PlainJava.java"
 
 # Gated empirical checks (REL-COMPAT-003).
 
@@ -534,10 +605,10 @@ name = "dirty home: curl --netrc-optional"
 modes = ["live"]
 requires = ["curl"]
 probe = "sh compat/dirty-home.sh"
-policy = 'network.allow = ["example.com"]'
+policy = 'network.allow = ["index.crates.io"]'
 # `curl -n` asks for the sealed ~/.netrc's credentials, so some curl versions (macOS 15 Intel's)
 # fail with "(26) .netrc error": an intended denial. Optional netrc must still work.
-command = "curl --netrc-optional -sSf -o /dev/null https://example.com"
+command = "curl --netrc-optional -sSf -o /dev/null https://index.crates.io/config.json"
 
 [[scenario]]
 name = "dirty home: cargo"

@@ -554,6 +554,31 @@ fn resolved_policy_is_a_snapshot() {
 
 // @spec POL-MERGE-009
 #[test]
+fn ci_paths_are_a_union() {
+    let w = World::new();
+    let p = merge_ok(
+        &w,
+        &[
+            (
+                Managed,
+                "bundle_version = 1\n[gating]\nci_paths = [\"deploy/**\", \"ci/**\"]\n",
+            ),
+            (User, "[gating]\nci_paths = [\"ci/**\", \"Jenkinsfile\"]\n"),
+            (Project, "[gating]\nci_paths = [\".circleci/config.yml\"]\n"),
+        ],
+    );
+    let mut v: Vec<&str> = p.ci_paths.iter().map(|r| r.value.as_str()).collect();
+    v.sort();
+    assert_eq!(
+        v,
+        [".circleci/config.yml", "Jenkinsfile", "ci/**", "deploy/**"]
+    );
+    // Each once, though two layers named `ci/**`.
+    assert_eq!(p.ci_paths.iter().filter(|r| r.value == "ci/**").count(), 1);
+}
+
+// @spec POL-MERGE-009
+#[test]
 fn list_settings_are_unions() {
     let w = World::new();
     let p = merge_ok(
@@ -575,6 +600,7 @@ fn list_settings_are_unions() {
     );
     assert_eq!(p.push_repos.len(), 2);
     assert_eq!(p.git_hosts.len(), 2);
+    assert_eq!(p.ci_paths, vec![], "none declared");
     assert_eq!(p.protected_refs.len(), 2);
     assert_eq!(p.guard_review_paths.len(), 2);
     assert_eq!(p.env_pass.len(), 2);
@@ -648,6 +674,8 @@ fn protected_list() {
             "~/.azure",
             "~/.kube",
             "~/.docker/config.json",
+            "~/.docker/contexts/tls",
+            "~/.docker/.token_seed",
             "~/.oci",
             "~/.netrc",
             "~/.git-credentials",
@@ -722,6 +750,7 @@ fn persistence_list() {
             "~/go/bin",
             "/usr/local/bin",
             "/opt/homebrew/bin",
+            "~/.docker/cli-plugins",
             "~/.gitconfig",
             "~/.config/git",
             "~/.local/share/direnv",
@@ -750,6 +779,22 @@ fn no_layer_can_lift_protection() {
         &[(
             Managed,
             "bundle_version = 1\n[filesystem]\nwrite = [\"~/.cargo/bin\"]\n",
+        )],
+        "POL-MERGE-005",
+    );
+}
+
+// Docker's CLI plugins run outside the sandbox, so no layer can grant writing there.
+// @spec POL-PROT-003
+#[test]
+fn docker_cli_plugins_never_writable() {
+    let w = World::new();
+    w.mkdir(".docker/cli-plugins");
+    merge_err(
+        &w,
+        &[(
+            Managed,
+            "bundle_version = 1\n[filesystem]\nwrite = [\"~/.docker/cli-plugins\"]\n",
         )],
         "POL-MERGE-005",
     );
@@ -1618,4 +1663,38 @@ fn leg_003_legacy_user_config_refused_until_moved() {
     // Once the new file exists, the old one is ignored.
     w.write_user_config("[network]\nallow = [\"b.example\"]\n");
     resolve(&w, &w.ctx(), providers()).unwrap();
+}
+
+// @spec DASH-PR-006, POL-FILE-008
+#[test]
+fn dash_prompt_timeout_resolves_from_the_user_layer() {
+    let w = World::new();
+    assert_eq!(merge_ok(&w, &[]).dash_prompt_timeout, None);
+    assert_eq!(
+        merge_ok(&w, &[(User, "[dash]\nprompt_timeout = 900\n")]).dash_prompt_timeout,
+        Some(900)
+    );
+}
+
+// @spec POL-MERGE-007
+#[test]
+fn policy_hash_covers_the_dash_timeout() {
+    let w = World::new();
+    let a = merge_ok(&w, &[]).policy_hash;
+    let b = merge_ok(&w, &[(User, "[dash]\nprompt_timeout = 900\n")]).policy_hash;
+    let c = merge_ok(&w, &[(User, "[dash]\nprompt_timeout = 901\n")]).policy_hash;
+    assert_ne!(a, b);
+    assert_ne!(b, c);
+}
+
+// @spec DASH-ATT-013
+#[test]
+fn dash_detach_key_resolves_from_the_user_layer_and_is_not_policy() {
+    let w = World::new();
+    assert_eq!(merge_ok(&w, &[]).dash_detach_key, None);
+    let r = merge_ok(&w, &[(User, "[dash]\ndetach_key = \"ctrl-b\"\n")]);
+    assert_eq!(r.dash_detach_key.as_deref(), Some("ctrl-b"));
+    // A client-side key binding changes nothing the sandbox enforces: the policy hash (and so
+    // trust and --trust-policy pins) is unaffected.
+    assert_eq!(r.policy_hash, merge_ok(&w, &[]).policy_hash);
 }

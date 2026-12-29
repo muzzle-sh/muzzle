@@ -11,7 +11,8 @@ use std::time::Duration;
 use common::World;
 use sandbox_core::gate::graphql::{classify, classify_request, operation_texts};
 use sandbox_core::gate::push::{
-    Command, Malformed, WalkLimits, classify as classify_push, is_ancestor, parse_commands,
+    Command, Malformed, PushLedger, RepoId, WalkLimits, classify as classify_push, classify_owned,
+    is_ancestor, parse_commands,
 };
 use sandbox_core::gate::ui::{
     ActionView, Key, KeyDecoder, PromptView, preamble, provenance_tag, render, sanitize,
@@ -131,6 +132,220 @@ fn rule_001_schema() {
         let p = resolved(bad);
         assert!(rules(&p).is_err(), "rejects:\n{bad}");
     }
+}
+
+// @spec GATE-BI-001, GATE-BI-004
+#[test]
+fn bi_001_ci_rules() {
+    let b = builtin();
+    let ci = Facts {
+        push: vec![PushKind::CiChange],
+        ..Facts::default()
+    };
+    // A push changing CI files, on each git host, and nowhere else.
+    for h in ["github.com", "gitlab.com", "bitbucket.org"] {
+        assert_eq!(
+            ids(&matching(
+                &b,
+                &req("POST", h, "/a/b.git/git-receive-pack"),
+                &ci
+            )),
+            ["git-push-ci"],
+            "{h}"
+        );
+    }
+    assert!(
+        matching(
+            &b,
+            &req("POST", "example.com", "/a/b.git/git-receive-pack"),
+            &ci
+        )
+        .is_empty()
+    );
+    // A contents write to a CI path: the caller's fact is what matches.
+    let contents = "/repos/acme/app/contents/.github/workflows/ci.yml";
+    assert_eq!(
+        ids(&matching(&b, &req("PUT", "api.github.com", contents), &ci)),
+        ["github-contents-ci"]
+    );
+    assert!(
+        matching(
+            &b,
+            &req("PUT", "api.github.com", contents),
+            &Facts::default()
+        )
+        .is_empty()
+    );
+    assert!(matching(&b, &req("GET", "api.github.com", contents), &ci).is_empty());
+    assert!(matching(&b, &req("POST", "api.github.com", contents), &ci).is_empty());
+    assert!(
+        matching(
+            &b,
+            &req("PUT", "api.github.com", "/repos/acme/app/pulls/1"),
+            &ci
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req("DELETE", "api.github.com", contents),
+            &Facts::default()
+        )),
+        ["github-rest-delete"]
+    );
+    // Git Data API ref writes ask; blobs, trees, commits and tags made server-side don't.
+    for (m, p) in [
+        ("POST", "/repos/acme/app/git/refs"),
+        ("PATCH", "/repos/acme/app/git/refs/heads/main"),
+        ("PATCH", "/repos/acme/app/git/refs/heads/feature/x"),
+        ("PATCH", "/repos/acme/app/git/refs/tags/v1"),
+    ] {
+        assert_eq!(
+            ids(&matching(
+                &b,
+                &req(m, "api.github.com", p),
+                &Facts::default()
+            )),
+            ["github-git-refs"],
+            "{m} {p}"
+        );
+    }
+    for (m, p) in [
+        ("GET", "/repos/acme/app/git/refs"),
+        ("GET", "/repos/acme/app/git/refs/heads/main"),
+        ("GET", "/repos/acme/app/git/ref/heads/main"),
+        ("POST", "/repos/acme/app/git/blobs"),
+        ("POST", "/repos/acme/app/git/trees"),
+        ("POST", "/repos/acme/app/git/commits"),
+        ("POST", "/repos/acme/app/git/tags"),
+        ("PUT", "/repos/acme/app/git/refs/heads/main"),
+        ("POST", "/repos/acme/app/merges"),
+    ] {
+        assert!(
+            matching(&b, &req(m, "api.github.com", p), &Facts::default()).is_empty(),
+            "{m} {p}"
+        );
+    }
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req(
+                "DELETE",
+                "api.github.com",
+                "/repos/acme/app/git/refs/heads/x"
+            ),
+            &Facts::default()
+        )),
+        ["github-rest-delete"]
+    );
+    // On another repository, a ref write is also a foreign write.
+    let foreign = Facts {
+        push: vec![PushKind::ForeignRepo],
+        ..Facts::default()
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req(
+                "PATCH",
+                "api.github.com",
+                "/repos/me/side/git/refs/heads/main"
+            ),
+            &foreign
+        )),
+        ["github-git-refs", "github-rest-foreign-write"]
+    );
+    // A foreign push changing CI files: both rules.
+    let both = Facts {
+        push: vec![PushKind::ForeignRepo, PushKind::CiChange],
+        ..Facts::default()
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req("POST", "github.com", "/me/side.git/git-receive-pack"),
+            &both
+        )),
+        ["git-push-ci", "git-push-foreign-repo"]
+    );
+}
+
+// @spec GATE-BI-005
+#[test]
+fn bi_005_workflow_dispatch_stays_allowed() {
+    let b = builtin();
+    for p in [
+        "/repos/acme/app/actions/workflows/ci.yml/dispatches",
+        "/repos/acme/app/actions/workflows/12345/dispatches",
+    ] {
+        assert!(
+            matching(&b, &req("POST", "api.github.com", p), &Facts::default()).is_empty(),
+            "{p}"
+        );
+    }
+    // Re-running and cancelling runs on the project's repository: no built-in rule either.
+    for p in [
+        "/repos/acme/app/actions/runs/1/rerun",
+        "/repos/acme/app/actions/runs/1/cancel",
+    ] {
+        assert!(
+            matching(&b, &req("POST", "api.github.com", p), &Facts::default()).is_empty(),
+            "{p}"
+        );
+    }
+    // On a repository that isn't the project's, it's a foreign write.
+    let foreign = Facts {
+        push: vec![PushKind::ForeignRepo],
+        ..Facts::default()
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req(
+                "POST",
+                "api.github.com",
+                "/repos/me/side/actions/workflows/x.yml/dispatches"
+            ),
+            &foreign
+        )),
+        ["github-rest-foreign-write"]
+    );
+}
+
+// @spec GATE-RULE-001, GATE-PUSH-022
+#[test]
+fn rule_001_git_push_ci_change_condition() {
+    let r = rules(&resolved(
+        "[[gate]]\nid = \"c\"\nmatch = { host = \"git.x.example\", git_push = \"ci_change\" }\nclass = \"write\"\naction = \"deny\"\nreason = \"r\"\n",
+    ))
+    .unwrap();
+    let c = r.iter().find(|x| x.id == "c").unwrap();
+    assert_eq!(c.matches[0].git_push, Some(PushKind::CiChange));
+    // An unknown value names every accepted one.
+    let p = resolved(
+        "[[gate]]\nid = \"b\"\nmatch = { host = \"a.example\", git_push = \"ci\" }\nclass = \"write\"\naction = \"prompt\"\nreason = \"r\"\n",
+    );
+    let e = rules(&p).unwrap_err().message;
+    for v in [
+        "delete",
+        "protected_ref",
+        "non_fast_forward",
+        "protected_rewrite",
+        "foreign_repo",
+        "ci_change",
+    ] {
+        assert!(e.contains(&format!("\"{v}\"")), "{e}");
+    }
+    // The built-in can be turned to `allow` or `deny` by the user layer, as any built-in.
+    let r = rules(&resolved(
+        "[[gate]]\nid = \"git-push-ci\"\nmatch = { host = \"github.com\", git_push = \"ci_change\" }\nclass = \"write\"\naction = \"allow\"\nreason = \"trusted\"\n",
+    ))
+    .unwrap();
+    assert!(
+        r.iter()
+            .any(|x| x.id == "git-push-ci" && x.action == Action::Allow)
+    );
 }
 
 // @spec GATE-RULE-002
@@ -394,6 +609,24 @@ fn bi_001_builtin_rules() {
         ),
         (
             "POST",
+            "plugins.gradle.org",
+            "/api/v1/publish/versions/new/com.example.plugin",
+            &["package-publish"],
+        ),
+        (
+            "PUT",
+            "plugins.gradle.org",
+            "/api/v1/publish/versions/activate/com.example.plugin/1.0",
+            &["package-publish"],
+        ),
+        (
+            "PUT",
+            "api.github.com",
+            "/repos/acme/app/pulls/7/merge",
+            &["github-rest-merge"],
+        ),
+        (
+            "POST",
             "hooks.slack.com",
             "/services/T/B/x",
             &["chat-webhooks"],
@@ -421,6 +654,22 @@ fn bi_001_builtin_rules() {
         ("GET", "discord.com", "/api/webhooks/1/abc"),
         ("POST", "discord.com", "/api/v9/channels"),
         ("GET", "registry.npmjs.org", "/left-pad"),
+        (
+            "GET",
+            "plugins.gradle.org",
+            "/m2/com/example/plugin/1.0/plugin-1.0.pom",
+        ),
+        (
+            "GET",
+            "plugins.gradle.org",
+            "/api/v1/publish/versions/new/x",
+        ),
+        ("POST", "plugins.gradle.org", "/api/v1/search"),
+        // Only a PUT to the merge endpoint is a REST merge.
+        ("GET", "api.github.com", "/repos/acme/app/pulls/7/merge"),
+        ("PUT", "api.github.com", "/repos/acme/app/pulls/7"),
+        ("PUT", "api.github.com", "/repos/acme/app/pulls/7/merge/x"),
+        ("PUT", "uploads.github.com", "/repos/acme/app/pulls/7/merge"),
     ] {
         assert!(matched(&b, &req(m, h, p)).is_empty(), "{m} {h}{p}");
     }
@@ -432,18 +681,20 @@ fn bi_001_builtin_rules() {
     for (id, class) in [
         ("github-rest-delete", Class::Destructive),
         ("github-graphql-mutation", Class::Write),
-        ("github-gists", Class::Write),
         ("github-repo-create", Class::Write),
+        ("github-rest-merge", Class::Write),
         ("github-repo-settings", Class::Destructive),
         ("github-access", Class::Destructive),
         ("github-actions-secrets", Class::Destructive),
         ("package-publish", Class::Write),
         ("git-push-delete", Class::Destructive),
-        ("git-push-protected", Class::Destructive),
         ("git-push-force", Class::Destructive),
         ("git-push-foreign-repo", Class::Write),
         ("github-rest-foreign-write", Class::Write),
         ("chat-webhooks", Class::Write),
+        ("git-push-ci", Class::Write),
+        ("github-contents-ci", Class::Write),
+        ("github-git-refs", Class::Destructive),
     ] {
         assert_eq!(
             (get(id).class, get(id).action, get(id).layer),
@@ -451,6 +702,50 @@ fn bi_001_builtin_rules() {
             "{id}"
         );
     }
+    // Gists are refused without asking.
+    let gists = get("github-gists");
+    assert_eq!(
+        (gists.class, gists.action, gists.layer),
+        (Class::Write, Action::Deny, LayerKind::Builtin)
+    );
+    // Exactly these rules, and no other: a plain push to a protected branch has none.
+    let mut all: Vec<&str> = b.iter().map(|r| r.id.as_str()).collect();
+    all.sort();
+    assert_eq!(
+        all,
+        [
+            "chat-webhooks",
+            "git-push-ci",
+            "git-push-delete",
+            "git-push-force",
+            "git-push-foreign-repo",
+            "git-push-protected-rewrite",
+            "github-access",
+            "github-actions-secrets",
+            "github-contents-ci",
+            "github-gists",
+            "github-git-refs",
+            "github-graphql-mutation",
+            "github-repo-create",
+            "github-repo-settings",
+            "github-rest-delete",
+            "github-rest-foreign-write",
+            "github-rest-merge",
+            "package-publish",
+        ]
+    );
+    let plain_protected = Facts {
+        push: vec![PushKind::ProtectedRef],
+        ..Facts::default()
+    };
+    assert!(
+        matching(
+            &b,
+            &req("POST", "github.com", "/acme/app.git/git-receive-pack"),
+            &plain_protected
+        )
+        .is_empty()
+    );
     // GraphQL and push rules match through facts.
     let gql = Facts {
         graphql: Some(GraphqlOp::Mutation),
@@ -507,14 +802,7 @@ fn bi_001_builtin_rules() {
         &req("POST", "github.com", "/acme/app.git/git-receive-pack"),
         &rewrite,
     );
-    assert_eq!(
-        ids(&m),
-        [
-            "git-push-force",
-            "git-push-protected",
-            "git-push-protected-rewrite"
-        ]
-    );
+    assert_eq!(ids(&m), ["git-push-force", "git-push-protected-rewrite"]);
     assert_eq!(combined(&m), Action::Deny);
 }
 
@@ -537,7 +825,7 @@ fn bi_002_003_git_hosts_and_protected_refs() {
     let b = builtin_rules(&git_hosts(&p));
     let push = Facts {
         graphql: None,
-        push: vec![PushKind::ProtectedRef],
+        push: vec![PushKind::NonFastForward],
         ..Facts::default()
     };
     assert_eq!(
@@ -546,7 +834,7 @@ fn bi_002_003_git_hosts_and_protected_refs() {
             &req("POST", "git.corp.example", "/x.git/git-receive-pack"),
             &push
         )),
-        ["git-push-protected"]
+        ["git-push-force"]
     );
     assert!(
         matching(
@@ -784,6 +1072,7 @@ fn push_004_malformed_matches_every_push_rule() {
             PushKind::Delete,
             PushKind::ProtectedRef,
             PushKind::NonFastForward,
+            PushKind::CiChange,
         ],
         ..Facts::default()
     };
@@ -793,7 +1082,7 @@ fn push_004_malformed_matches_every_push_rule() {
             &req("POST", "github.com", "/a/b.git/git-receive-pack"),
             &all
         )),
-        ["git-push-delete", "git-push-force", "git-push-protected"]
+        ["git-push-ci", "git-push-delete", "git-push-force"]
     );
 }
 
@@ -844,6 +1133,46 @@ impl Repo {
 
 fn lim() -> WalkLimits {
     WalkLimits::default()
+}
+
+// @spec GATE-PUSH-007
+#[test]
+fn push_007_linked_worktree_reads_the_common_dirs_objects() {
+    let r = Repo::new();
+    let a = r.commit("a");
+    let wt = r.dir.join("wt");
+    r.git(&["worktree", "add", "-q", "-b", "lane", wt.to_str().unwrap()]);
+    let in_wt = |args: &[&str]| -> String {
+        let o = Cmd::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&wt)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    };
+    in_wt(&["commit", "-q", "--allow-empty", "-m", "b"]);
+    let b = in_wt(&["rev-parse", "HEAD"]);
+    // The session's <gitdir> for the worktree is the common dir (GATE-GRD-001).
+    let gitdir = sandbox_core::gate::guard::resolve_set(&wt, &[])
+        .gitdir
+        .expect("a linked worktree's git dir");
+    assert_eq!(gitdir, std::fs::canonicalize(r.gitdir()).unwrap());
+    assert_eq!(
+        is_ancestor(&gitdir, &a, &b, lim()),
+        Some(true),
+        "a fast-forward"
+    );
+    assert_eq!(is_ancestor(&gitdir, &b, &a, lim()), Some(false));
 }
 
 // @spec GATE-PUSH-007
@@ -1136,6 +1465,7 @@ fn ui_002_003_render() {
                     "Use the release process\x1b[31m".into(),
                 ),
             ],
+            details: vec![],
         }),
         private_addr: None,
         reason: None,
@@ -1235,4 +1565,148 @@ fn gql_007_rest_writes_on_other_repos_ask() {
         ))
         .contains(&"github-rest-foreign-write".to_string())
     );
+}
+
+// @spec GATE-PUSH-014, GATE-PUSH-015
+#[test]
+fn push_014_015_rewriting_the_sessions_own_push() {
+    let r = Repo::new();
+    let a = r.commit("a");
+    let b = r.commit("b");
+    r.git(&["checkout", "-q", "-b", "side", &a]);
+    let c = r.commit("c"); // b and c diverge from a
+    let prot = vec!["refs/heads/main".to_string()];
+    let app = RepoId {
+        host: "github.com".into(),
+        path: "acme/app".into(),
+    };
+    let other = RepoId {
+        host: "github.com".into(),
+        path: "acme/other".into(),
+    };
+    let cmd = |old: &str, new: &str, r: &str| Command {
+        old: old.into(),
+        new: new.into(),
+        refname: r.into(),
+    };
+    let cls = |l: &PushLedger, repo: &RepoId, cmds: &[Command]| {
+        let mut v = classify_owned(cmds, &r.gitdir(), &prot, lim(), Some((repo, l)));
+        v.sort_by_key(|k| *k as u8);
+        v
+    };
+    let feat = "refs/heads/feature";
+    let mut l = PushLedger::default();
+    assert_eq!(l.tip(&app, feat), None);
+    // Nothing recorded yet: rewriting the branch is a force push.
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &c, feat)]),
+        [PushKind::NonFastForward]
+    );
+
+    // The session pushes b to feature: recorded per repository and ref.
+    l.record(
+        &app,
+        false,
+        &[cmd(Z40, &b, feat)],
+        &accepted(&[cmd(Z40, &b, feat)]),
+    );
+    assert_eq!(l.tip(&app, feat), Some(b.as_str()));
+    assert_eq!(l.tip(&app, "refs/heads/other"), None);
+    assert_eq!(l.tip(&other, feat), None);
+
+    // Rewriting its own push (remote tip = b) doesn't ask.
+    assert_eq!(cls(&l, &app, &[cmd(&b, &c, feat)]), []);
+    // The same rewrite without the ledger (or a foreign push: the caller passes none) asks.
+    assert_eq!(
+        classify_owned(&[cmd(&b, &c, feat)], &r.gitdir(), &prot, lim(), None),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(
+        classify_push(&[cmd(&b, &c, feat)], &r.gitdir(), &prot, lim()),
+        [PushKind::NonFastForward]
+    );
+    // Someone else's tip (c), another ref, another repository: still a force push.
+    assert_eq!(
+        cls(&l, &app, &[cmd(&c, &b, feat)]),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &c, "refs/heads/other")]),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(
+        cls(&l, &other, &[cmd(&b, &c, feat)]),
+        [PushKind::NonFastForward]
+    );
+    // One own rewrite doesn't excuse another command in the same push.
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &c, feat), cmd(&b, &c, "refs/heads/x")]),
+        [PushKind::NonFastForward]
+    );
+    // Fast-forwards and new refs are unaffected.
+    assert_eq!(cls(&l, &app, &[cmd(&a, &b, "refs/heads/y")]), []);
+    assert_eq!(cls(&l, &app, &[cmd(Z40, &c, "refs/heads/z")]), []);
+
+    // A protected branch the session pushed stays a protected rewrite.
+    l.record(
+        &app,
+        false,
+        &[cmd(&a, &b, "refs/heads/main")],
+        &accepted(&[cmd(&a, &b, "refs/heads/main")]),
+    );
+    assert_eq!(l.tip(&app, "refs/heads/main"), Some(b.as_str()));
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &c, "refs/heads/main")]),
+        [
+            PushKind::ProtectedRef,
+            PushKind::NonFastForward,
+            PushKind::ProtectedRewrite
+        ]
+    );
+
+    // A later push replaces the entry: the old tip no longer counts.
+    l.record(
+        &app,
+        false,
+        &[cmd(&b, &c, feat)],
+        &accepted(&[cmd(&b, &c, feat)]),
+    );
+    assert_eq!(l.tip(&app, feat), Some(c.as_str()));
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &a, feat)]),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(cls(&l, &app, &[cmd(&c, &b, feat)]), []);
+    // A delete removes it.
+    l.record(
+        &app,
+        false,
+        &[cmd(&c, Z40, feat)],
+        &accepted(&[cmd(&c, Z40, feat)]),
+    );
+    assert_eq!(l.tip(&app, feat), None);
+    // A push to a repository that isn't the project's records nothing.
+    l.record(
+        &other,
+        true,
+        &[cmd(Z40, &b, feat)],
+        &accepted(&[cmd(Z40, &b, feat)]),
+    );
+    assert_eq!(l.tip(&other, feat), None);
+    // Several commands in one push are each recorded.
+    l.record(
+        &app,
+        false,
+        &[cmd(Z40, &a, "refs/heads/p"), cmd(Z40, &b, "refs/heads/q")],
+        &accepted(&[cmd(Z40, &a, "refs/heads/p"), cmd(Z40, &b, "refs/heads/q")]),
+    );
+    assert_eq!(
+        (l.tip(&app, "refs/heads/p"), l.tip(&app, "refs/heads/q")),
+        (Some(a.as_str()), Some(b.as_str()))
+    );
+}
+
+/// Every command's ref, as the host reports them all `ok` (GATE-PUSH-014).
+fn accepted(cmds: &[sandbox_core::gate::push::Command]) -> Vec<String> {
+    cmds.iter().map(|c| c.refname.clone()).collect()
 }

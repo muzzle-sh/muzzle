@@ -448,6 +448,17 @@ pub fn main_entry(argv: Vec<OsString>, env: Vec<(OsString, OsString)>) -> i32 {
             let o = crate::setup::setup_command(&facts, &mut io, &senv);
             finish(o.code, &o.output)
         }
+        Cmd::Dash => crate::dash::main(
+            &loc.state_dir,
+            &loc.config_dir,
+            crate::nest::session_id(&snapshot).is_some(),
+        ),
+        Cmd::Attach { target } => crate::dash::client::main(
+            &loc.state_dir,
+            &loc.config_dir,
+            &target,
+            crate::nest::session_id(&snapshot).is_some(),
+        ),
         Cmd::Doctor => {
             let store = crate::ostore::System::new(&snapshot);
             let o = cmds::doctor(&ctx(), &store);

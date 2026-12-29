@@ -100,7 +100,9 @@ allow = ["pypi.org", "files.pythonhosted.org"]
 
 // Package downloads, network only: no cache write grants (the toolchain presets add those).
 // Publishing stays gated (package-publish) and foreign tokens stay refused (CRED-CHK-002).
-// @spec CLI-PRE-009
+// The download hosts take no anonymous writes; `go.dev` does (playground pastes), so it and
+// `github.com` stay out (CLI-PRE-013). None of them is bound or gated, so they're tunneled.
+// @spec CLI-PRE-009, CLI-PRE-013, CLI-PRE-014
 const REGISTRIES: &str = r#"
 [network]
 allow = [
@@ -108,6 +110,11 @@ allow = [
     "pypi.org", "files.pythonhosted.org",
     "crates.io", "index.crates.io", "static.crates.io",
     "proxy.golang.org", "sum.golang.org",
+    "repo.maven.apache.org", "repo1.maven.org",
+    "plugins.gradle.org", "plugins-artifacts.gradle.org",
+    "services.gradle.org", "downloads.gradle.org",
+    "vuln.go.dev", "dl.google.com",
+    "release-assets.githubusercontent.com", "objects.githubusercontent.com",
 ]
 "#;
 
@@ -123,18 +130,19 @@ write = ["~/.m2/repository", "~/.gradle/caches", "~/.gradle/wrapper"]
 allow = ["repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org", "plugins-artifacts.gradle.org", "services.gradle.org", "downloads.gradle.org"]
 "#;
 
+// @spec CLI-PRE-012
 const GO_MACOS: &str = r#"
 [filesystem]
 write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "~/Library/Caches/go-build"]
 [network]
-allow = ["proxy.golang.org", "sum.golang.org"]
+allow = ["proxy.golang.org", "sum.golang.org", "vuln.go.dev", "dl.google.com"]
 "#;
 
 const GO_LINUX: &str = r#"
 [filesystem]
 write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "{cache_home}/go-build"]
 [network]
-allow = ["proxy.golang.org", "sum.golang.org"]
+allow = ["proxy.golang.org", "sum.golang.org", "vuln.go.dev", "dl.google.com"]
 "#;
 
 /// The TOML source of a compiled-in preset.
@@ -185,6 +193,8 @@ pub fn protected_paths(platform: Platform) -> Vec<String> {
         "~/.azure",
         "~/.kube",
         "~/.docker/config.json",
+        "~/.docker/contexts/tls",
+        "~/.docker/.token_seed",
         "~/.oci",
         "~/.netrc",
         "~/.git-credentials",
@@ -246,6 +256,7 @@ pub fn persistence_paths(platform: Platform) -> Vec<String> {
         "~/go/bin",
         "/usr/local/bin",
         "/opt/homebrew/bin",
+        "~/.docker/cli-plugins",
         "~/.gitconfig",
         "~/.config/git",
         "~/.local/share/direnv",
@@ -462,11 +473,44 @@ impl PolicyProvider for BuiltinProvider {
         } else {
             ctx.preset_hint.as_deref()
         };
-        Ok(vec![base_layer(
-            &ctx.locations,
-            ctx.platform,
-            &ctx.launch_env,
-            hint,
-        )?])
+        let mut base = base_layer(&ctx.locations, ctx.platform, &ctx.launch_env, hint)?;
+        linked_worktree(&ctx.project_root, &mut base)?;
+        Ok(vec![base])
+    }
+}
+
+/// Provenance source of the linked-worktree grant (POL-ROOT-004).
+pub const LINKED_WORKTREE: &str = "builtin:linked worktree";
+
+/// A linked worktree's common dir, granted `write` (POL-ROOT-004); a claimed worktree whose
+/// link is broken stops the session (POL-ROOT-005). Decided here, once (POL-ROOT-008).
+// @spec POL-ROOT-004, POL-ROOT-005, POL-ROOT-007, POL-ROOT-008
+fn linked_worktree(project_root: &Path, layer: &mut PolicyLayer) -> Result<(), PolicyError> {
+    use super::root::{GitLink, git_link};
+    match git_link(project_root) {
+        GitLink::Worktree { common, .. } => {
+            layer.filesystem.write.push(Rule {
+                value: lossy(&common),
+                prov: Provenance {
+                    provider: "builtin".into(),
+                    source: LINKED_WORKTREE.into(),
+                    line: 1,
+                    col: 1,
+                },
+            });
+            Ok(())
+        }
+        GitLink::Broken { admin } => Err(PolicyError {
+            spec: "POL-ROOT-005",
+            file: None,
+            line: None,
+            col: None,
+            message: format!(
+                "{} is a linked git worktree, but its git dir {} doesn't link back to it (the checkout or the repository was moved); run `git worktree repair` in the main checkout or in this one, then start again",
+                project_root.display(),
+                admin.display()
+            ),
+        }),
+        _ => Ok(()),
     }
 }

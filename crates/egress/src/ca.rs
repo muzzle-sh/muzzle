@@ -100,9 +100,41 @@ impl Ca {
         })
     }
 
-    /// Load `<state dir>/ca/ca.key` and its certificate, or generate them.
-    // @spec EGR-CA-001, EGR-CA-002
+    /// Hold an exclusive `flock` on `<state dir>/ca/ca.lock` (EGR-CA-004). Close-on-exec;
+    /// released when the returned file is dropped.
+    fn lock(state_dir: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::OpenOptionsExt;
+        let d = state_dir.join("ca");
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&d)?;
+        let f = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(d.join("ca.lock"))?;
+        loop {
+            // SAFETY: a valid descriptor.
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                return Ok(f);
+            }
+            let e = std::io::Error::last_os_error();
+            if e.kind() != std::io::ErrorKind::Interrupted {
+                return Err(e);
+            }
+        }
+    }
+
+    /// Load `<state dir>/ca/ca.key` and its certificate, or generate them; one CA even when
+    /// sessions start together (EGR-CA-004).
+    // @spec EGR-CA-001, EGR-CA-002, EGR-CA-004
     pub fn load_or_create(state_dir: &Path, user: &str, hostname: &str) -> std::io::Result<Ca> {
+        let _held = Self::lock(state_dir)?;
         let (key_path, crt_path) = Self::paths(state_dir);
         match std::fs::symlink_metadata(&key_path) {
             Ok(m) if m.is_file() && m.len() > 0 => {}
@@ -136,6 +168,7 @@ impl Ca {
     /// Replace the CA with a new one (EGR-CA-003).
     // @spec EGR-CA-003
     pub fn rotate(state_dir: &Path, user: &str, hostname: &str) -> std::io::Result<Ca> {
+        let _held = Self::lock(state_dir)?;
         Self::generate(state_dir, user, hostname)
     }
     fn issuer(&self) -> &Issuer<'static, KeyPair> {

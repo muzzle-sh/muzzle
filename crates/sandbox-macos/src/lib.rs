@@ -12,6 +12,8 @@ pub mod keychain;
 pub mod loopback;
 #[cfg(target_os = "macos")]
 pub mod platform;
+#[cfg(target_os = "macos")]
+pub mod power;
 pub mod profile;
 #[cfg(target_os = "macos")]
 pub mod sandbox;

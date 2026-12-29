@@ -25,6 +25,7 @@ use base64::Engine;
 use egress::auth::{PeerPorts, ProxyToken};
 use egress::ca::Ca;
 use egress::dns::{DnsConfig, Lookup};
+use egress::observe::{Ended, Flow, MAX_RUN, ResponseObserver};
 use egress::proxy::{Dialer, Listen, Loopback, Proxy, ProxyConfig, ProxyHooks};
 use egress::upstream::Upstream;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
@@ -118,6 +119,16 @@ fn read_req(r: &mut impl BufRead) -> Option<(String, Vec<u8>)> {
 
 /// Serve requests with `reply` on a plain or TLS listener.
 fn serve(tls: Option<Arc<rustls::ServerConfig>>, reply: &'static [u8]) -> (SocketAddr, Arc<Seen>) {
+    serve_idle(tls, reply, None)
+}
+
+/// Like `serve`, but a connection that sends no request for `idle` is closed, as servers close
+/// idle keep-alive connections.
+fn serve_idle(
+    tls: Option<Arc<rustls::ServerConfig>>,
+    reply: &'static [u8],
+    idle: Option<Duration>,
+) -> (SocketAddr, Arc<Seen>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let seen = Arc::new(Seen::default());
@@ -126,6 +137,8 @@ fn serve(tls: Option<Arc<rustls::ServerConfig>>, reply: &'static [u8]) -> (Socke
         for c in l.incoming() {
             let Ok(c) = c else { return };
             s2.accepts.fetch_add(1, Ordering::SeqCst);
+            // The idle clock starts once the connection is ready, not during the handshake.
+            let handle = c.try_clone().unwrap();
             let s3 = s2.clone();
             let tls = tls.clone();
             std::thread::spawn(move || {
@@ -146,6 +159,7 @@ fn serve(tls: Option<Arc<rustls::ServerConfig>>, reply: &'static [u8]) -> (Socke
                     }
                     None => Box::new(c),
                 };
+                handle.set_read_timeout(idle).unwrap();
                 let mut r = BufReader::new(Rw(&mut *io as *mut dyn ReadWrite));
                 while let Some((head, _)) = read_req(&mut r) {
                     s3.heads.lock().unwrap().push(head);
@@ -192,13 +206,20 @@ impl Lookup for Dns {
 struct Dial {
     map: Mutex<HashMap<SocketAddr, SocketAddr>>,
     dialed: Mutex<Vec<SocketAddr>>,
+    /// A handle on each socket handed to the proxy, to read its options.
+    streams: Mutex<Vec<TcpStream>>,
 }
 
 impl Dialer for Dial {
     fn dial(&self, a: SocketAddr) -> std::io::Result<TcpStream> {
         self.dialed.lock().unwrap().push(a);
-        match self.map.lock().unwrap().get(&a) {
-            Some(to) => TcpStream::connect(to),
+        let to = self.map.lock().unwrap().get(&a).copied();
+        match to {
+            Some(to) => {
+                let s = TcpStream::connect(to)?;
+                self.streams.lock().unwrap().push(s.try_clone()?);
+                Ok(s)
+            }
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionRefused,
                 "unmapped",
@@ -215,6 +236,12 @@ struct Hooks {
     net_asked: Mutex<Vec<NetDescriptor>>,
     requests: Mutex<Vec<(Request, Transport)>>,
     req_verdict: Mutex<Verdict>,
+    /// How long a request decision takes (a prompt the developer answers late).
+    req_delay: Mutex<Duration>,
+    /// Offer a response observer with each request decision (EGR-RESP).
+    observe: Mutex<Option<ObsCfg>>,
+    /// CRED's scrubber for intercepted responses: replace `.0` with `.1`.
+    scrub: Mutex<Option<(String, String)>>,
 }
 
 impl Default for Hooks {
@@ -230,6 +257,9 @@ impl Default for Hooks {
             net_asked: Mutex::new(vec![]),
             requests: Mutex::new(vec![]),
             req_verdict: Mutex::new(Verdict::Allow(None)),
+            req_delay: Mutex::new(Duration::ZERO),
+            observe: Mutex::new(None),
+            scrub: Mutex::new(None),
         }
     }
 }
@@ -256,7 +286,152 @@ impl ProxyHooks for Hooks {
     }
     fn request(&self, req: &mut Request, t: Transport) -> Verdict {
         self.requests.lock().unwrap().push((req.clone(), t));
+        let d = *self.req_delay.lock().unwrap();
+        std::thread::sleep(d);
         self.req_verdict.lock().unwrap().clone()
+    }
+    fn request_observed(
+        &self,
+        req: &mut Request,
+        t: Transport,
+    ) -> (Verdict, Option<Box<dyn ResponseObserver>>) {
+        let v = self.request(req, t);
+        let o = self
+            .observe
+            .lock()
+            .unwrap()
+            .clone()
+            .map(|cfg| Box::new(TestObs { cfg, bodies: 0 }) as Box<dyn ResponseObserver>);
+        (v, o)
+    }
+    fn scrubber(&self, _: &str) -> Option<egress::proxy::Scrubber> {
+        let (from, to) = self.scrub.lock().unwrap().clone()?;
+        Some(Box::new(move |b: &[u8]| {
+            String::from_utf8_lossy(b).replace(&from, &to).into_bytes()
+        }))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A response observer that logs what it is given (EGR-RESP).
+
+#[derive(Debug, Clone, PartialEq)]
+enum Call {
+    Head(u16, Vec<(String, Vec<u8>)>),
+    Body(Vec<u8>),
+    End(Ended),
+}
+
+#[derive(Clone)]
+struct ObsCfg {
+    log: Arc<Mutex<Vec<Call>>>,
+    limit: usize,
+    /// Say Done after this many body calls.
+    done_after: Option<usize>,
+    panic_on_body: bool,
+    /// Block the first body call until released.
+    hold: Option<Arc<(Mutex<bool>, std::sync::Condvar)>>,
+}
+
+impl ObsCfg {
+    fn new(limit: usize) -> ObsCfg {
+        ObsCfg {
+            log: Arc::default(),
+            limit,
+            done_after: None,
+            panic_on_body: false,
+            hold: None,
+        }
+    }
+    fn calls(&self) -> Vec<Call> {
+        self.log.lock().unwrap().clone()
+    }
+    fn heads(&self) -> Vec<u16> {
+        self.calls()
+            .iter()
+            .filter_map(|c| match c {
+                Call::Head(s, _) => Some(*s),
+                _ => None,
+            })
+            .collect()
+    }
+    fn runs(&self) -> Vec<Vec<u8>> {
+        self.calls()
+            .into_iter()
+            .filter_map(|c| match c {
+                Call::Body(b) => Some(b),
+                _ => None,
+            })
+            .collect()
+    }
+    fn body(&self) -> Vec<u8> {
+        self.runs().concat()
+    }
+    /// The ends seen, once there is one: the client can have the last bytes before the proxy
+    /// reads the end of the upstream's framing and tells the observer.
+    fn ended(&self) -> Vec<Ended> {
+        let t0 = std::time::Instant::now();
+        while self.ends().is_empty() && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.ends()
+    }
+
+    fn ends(&self) -> Vec<Ended> {
+        self.calls()
+            .iter()
+            .filter_map(|c| match c {
+                Call::End(e) => Some(*e),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+struct TestObs {
+    cfg: ObsCfg,
+    bodies: usize,
+}
+
+impl ResponseObserver for TestObs {
+    fn limit(&self) -> usize {
+        self.cfg.limit
+    }
+    fn head(&mut self, status: u16, headers: &[(String, Vec<u8>)]) -> Flow {
+        self.cfg
+            .log
+            .lock()
+            .unwrap()
+            .push(Call::Head(status, headers.to_vec()));
+        Flow::More
+    }
+    fn body(&mut self, decoded: &[u8]) -> Flow {
+        if self.cfg.panic_on_body {
+            panic!("observer bug");
+        }
+        if self.bodies == 0
+            && let Some(h) = &self.cfg.hold
+        {
+            let (m, cv) = &**h;
+            let mut g = m.lock().unwrap();
+            while !*g {
+                g = cv.wait(g).unwrap();
+            }
+        }
+        self.bodies += 1;
+        self.cfg
+            .log
+            .lock()
+            .unwrap()
+            .push(Call::Body(decoded.to_vec()));
+        if self.cfg.done_after.is_some_and(|n| self.bodies >= n) {
+            Flow::Done
+        } else {
+            Flow::More
+        }
+    }
+    fn end(&mut self, how: Ended) {
+        self.cfg.log.lock().unwrap().push(Call::End(how));
     }
 }
 
@@ -1700,4 +1875,1421 @@ fn relax(d: Duration) -> Duration {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1u32)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dead upstreams and held requests
+
+/// (keepalive on, idle s, interval s, probes) of a socket.
+fn keepalive(s: &TcpStream) -> (bool, i32, i32, i32) {
+    use std::os::fd::AsRawFd;
+    let fd = s.as_raw_fd();
+    let get = |level: libc::c_int, name: libc::c_int| {
+        let mut v: libc::c_int = 0;
+        let mut l = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: v and l are valid for the call.
+        let r = unsafe {
+            libc::getsockopt(
+                fd,
+                level,
+                name,
+                &mut v as *mut _ as *mut libc::c_void,
+                &mut l,
+            )
+        };
+        assert_eq!(r, 0);
+        v
+    };
+    #[cfg(target_os = "macos")]
+    let idle = libc::TCP_KEEPALIVE;
+    #[cfg(target_os = "linux")]
+    let idle = libc::TCP_KEEPIDLE;
+    (
+        get(libc::SOL_SOCKET, libc::SO_KEEPALIVE) != 0,
+        get(libc::IPPROTO_TCP, idle),
+        get(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL),
+        get(libc::IPPROTO_TCP, libc::TCP_KEEPCNT),
+    )
+}
+
+// @spec EGR-DST-007
+#[test]
+fn dst_007_upstream_sockets_have_keepalive() {
+    let e = start(Opts::default());
+    // Intercepted HTTPS.
+    let _s = e.https_upstream("203.0.113.1", &["api.example.com"], &[b"http/1.1"]);
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    write!(t, "GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+    assert_eq!(read_response(&mut t).0, 200);
+    // Plain forwarded HTTP.
+    let (a, _) = serve(None, OK);
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    write!(c, "GET http://plain.example.com/ HTTP/1.1\r\nHost: plain.example.com\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    assert_eq!(read_response(&mut c).0, 200);
+    // A tunnel (no credential, not inspected): the client's TLS goes to the upstream as is.
+    let _t = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[b"http/1.1"]);
+    let (st, c) = e.connect("tunnel.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "tunnel.example.com", &[b"http/1.1"]);
+    let _ = write!(t, "GET / HTTP/1.1\r\nHost: tunnel.example.com\r\n\r\n");
+    let _ = t.flush();
+    until("three upstream sockets", || {
+        e.dial.streams.lock().unwrap().len() >= 3
+    });
+    for s in e.dial.streams.lock().unwrap().iter() {
+        assert_eq!(keepalive(s), (true, 30, 10, 3), "{:?}", s.peer_addr());
+    }
+}
+
+/// An intercepted `GET` to api.example.com; returns the status and body.
+fn intercepted_get(e: &Env) -> (u16, String, Vec<u8>) {
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    t.sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(t, "GET /merge HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+    read_response(&mut t)
+}
+
+// @spec EGR-DST-008
+#[test]
+fn dst_008_held_request_reconnects_once_when_upstream_closed() {
+    let e = start(Opts::default());
+    // The server drops a connection idle for 300 ms; the decision takes 1.5 s.
+    let (a, seen) = serve_idle(
+        Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
+        OK,
+        Some(Duration::from_millis(300)),
+    );
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(1500);
+    let (st, _, body) = intercepted_get(&e);
+    assert_eq!((st, body.as_slice()), (200, b"ok".as_slice()));
+    // One request, on a second connection.
+    assert_eq!(seen.accepts.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.heads.lock().unwrap().len(), 1);
+    assert!(seen.heads.lock().unwrap()[0].starts_with("GET /merge "));
+    // Same destination: both dials went to the checked address.
+    let ip: IpAddr = "203.0.113.1".parse().unwrap();
+    assert!(e.dial.dialed.lock().unwrap().iter().all(|d| d.ip() == ip));
+}
+
+// @spec EGR-DST-008
+#[test]
+fn dst_008_failed_reconnect_is_upstream_closed() {
+    let e = start(Opts::default());
+    let (a, seen) = serve_idle(
+        Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
+        OK,
+        Some(Duration::from_millis(300)),
+    );
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(1500);
+    // The address stops answering while the request is held.
+    let d = e.dial.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(800));
+        d.map.lock().unwrap().clear();
+    });
+    let (st, head, _) = intercepted_get(&e);
+    assert_eq!(st, 502);
+    assert!(head.contains("X-Muzzle-Denied: upstream_closed"), "{head}");
+    assert_eq!(seen.heads.lock().unwrap().len(), 0);
+    // One reconnect attempt, not more.
+    assert_eq!(e.dial.dialed.lock().unwrap().len(), 2);
+}
+
+// @spec EGR-DST-008
+#[test]
+fn dst_008_no_reconnect_without_a_hold_or_with_a_live_upstream() {
+    // A held request whose upstream is still open uses it.
+    let e = start(Opts::default());
+    let s = e.https_upstream("203.0.113.1", &["api.example.com"], &[b"http/1.1"]);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(300);
+    assert_eq!(intercepted_get(&e).0, 200);
+    assert_eq!(s.accepts.load(Ordering::SeqCst), 1);
+}
+
+/// A plain upstream that runs `f` on each accepted connection.
+fn serve_raw(f: fn(TcpStream)) -> (SocketAddr, Arc<Seen>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Arc::new(Seen::default());
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(c) = c else { return };
+            s2.accepts.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || f(c));
+        }
+    });
+    (addr, seen)
+}
+
+// @spec EGR-DST-009
+#[test]
+fn dst_009_http1_upstream_failure_reaches_the_client() {
+    let e = start(Opts::default());
+    // The upstream reads the request and dies without answering: 502, and no second attempt
+    // (the request was sent).
+    let (a, seen) = serve_raw(|c| {
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let _ = read_req(&mut r);
+        let _ = c.shutdown(std::net::Shutdown::Both);
+    });
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    write!(c, "POST http://plain.example.com/x HTTP/1.1\r\nHost: plain.example.com\r\nContent-Length: 2\r\nProxy-Authorization: {}\r\n\r\nhi", auth(TOKEN)).unwrap();
+    let (st, head) = read_status(&mut c);
+    assert_eq!(st, 502, "{head}");
+    assert!(head.contains("X-Muzzle-Denied: upstream_closed"), "{head}");
+    assert_eq!(seen.accepts.load(Ordering::SeqCst), 1);
+    assert!(e.hooks.has_reason("upstream_closed"));
+
+    // The upstream dies after the response head: the client connection is closed, not padded.
+    let (a, _) = serve_raw(|mut c| {
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let _ = read_req(&mut r);
+        let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc");
+        let _ = c.shutdown(std::net::Shutdown::Both);
+    });
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    write!(c, "GET http://plain.example.com/y HTTP/1.1\r\nHost: plain.example.com\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    let (st, _) = read_status(&mut c);
+    assert_eq!(st, 200);
+    let mut rest = vec![];
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = c.read_to_end(&mut rest);
+    assert_eq!(rest, b"abc", "the cut body, then EOF");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Response observers (EGR-RESP)
+
+fn gzip(b: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    e.write_all(b).unwrap();
+    e.finish().unwrap()
+}
+
+fn zlib(b: &[u8]) -> Vec<u8> {
+    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    e.write_all(b).unwrap();
+    e.finish().unwrap()
+}
+
+fn br(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    {
+        let mut w = brotli::CompressorWriter::new(&mut out, 4096, 5, 22);
+        w.write_all(b).unwrap();
+    }
+    out
+}
+
+/// A response with `Content-Length`, optional `Content-Encoding`, and `body`.
+fn reply(encoding: Option<&str>, body: &[u8]) -> &'static [u8] {
+    let mut v = format!(
+        "HTTP/1.1 200 OK\r\nX-Up: 1\r\nContent-Length: {}\r\n{}\r\n",
+        body.len(),
+        encoding
+            .map(|e| format!("Content-Encoding: {e}\r\n"))
+            .unwrap_or_default()
+    )
+    .into_bytes();
+    v.extend_from_slice(body);
+    Box::leak(v.into_boxed_slice())
+}
+
+/// Read a response framed by `Content-Length` or chunked; the body de-chunked.
+fn read_any(c: &mut impl Read) -> (u16, String, Vec<u8>) {
+    let (mut st, mut head) = read_status(c);
+    // Interim responses reach the client; skip them.
+    while (100..200).contains(&st) {
+        (st, head) = read_status(c);
+    }
+    let lower = head.to_ascii_lowercase();
+    if !lower.contains("transfer-encoding: chunked") {
+        let len = lower
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("content-length:")
+                    .map(|v| v.trim().parse::<usize>().unwrap())
+            })
+            .unwrap_or(0);
+        let mut body = vec![0; len];
+        c.read_exact(&mut body).unwrap();
+        return (st, head, body);
+    }
+    let mut body = vec![];
+    let mut byte = [0u8; 1];
+    loop {
+        let mut line = vec![];
+        while !line.ends_with(b"\r\n") {
+            c.read_exact(&mut byte).unwrap();
+            line.push(byte[0]);
+        }
+        let n = usize::from_str_radix(
+            String::from_utf8_lossy(&line)
+                .trim()
+                .split(';')
+                .next()
+                .unwrap(),
+            16,
+        )
+        .unwrap();
+        if n == 0 {
+            let mut end = vec![];
+            while !end.ends_with(b"\r\n") {
+                c.read_exact(&mut byte).unwrap();
+                end.push(byte[0]);
+            }
+            return (st, head, body);
+        }
+        let mut chunk = vec![0; n + 2];
+        c.read_exact(&mut chunk).unwrap();
+        body.extend_from_slice(&chunk[..n]);
+    }
+}
+
+/// Serve `r` on api.example.com, offer an observer with `cfg`, GET through the proxy.
+fn observed(e: &Env, r: &'static [u8], cfg: &ObsCfg) -> (u16, String, Vec<u8>) {
+    let (a, _) = serve(
+        Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
+        r,
+    );
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.observe.lock().unwrap() = Some(cfg.clone());
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    t.sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(t, "GET /x HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+    let r = read_any(&mut t);
+    // The client can have the last bytes before the proxy reads the end of the upstream's
+    // framing and tells the observer: wait for that, unless the observer said Done or was
+    // never given the response.
+    if cfg.done_after.is_none() && !cfg.heads().is_empty() {
+        let t0 = std::time::Instant::now();
+        while cfg.ends().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    r
+}
+
+// @spec EGR-RESP-001, EGR-RESP-002
+#[test]
+fn resp_001_identity_body_passed_in_order() {
+    let e = start(Opts::default());
+    let cfg = ObsCfg::new(1 << 20);
+    let (st, _, body) = observed(&e, reply(None, b"hello world"), &cfg);
+    assert_eq!((st, body.as_slice()), (200, b"hello world".as_slice()));
+    let calls = cfg.calls();
+    // The head first, once, with the upstream's headers.
+    match &calls[0] {
+        Call::Head(200, h) => assert!(
+            h.iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("x-up") && v == b"1"),
+            "{h:?}"
+        ),
+        c => panic!("first call {c:?}"),
+    }
+    assert_eq!(cfg.heads(), [200]);
+    assert_eq!(cfg.body(), b"hello world");
+    assert_eq!(cfg.ended(), [Ended::Complete]);
+    assert_eq!(
+        calls.last(),
+        Some(&Call::End(Ended::Complete)),
+        "end is last"
+    );
+}
+
+// @spec EGR-RESP-001
+#[test]
+fn resp_001_chunked_body_dechunked() {
+    let e = start(Opts::default());
+    let cfg = ObsCfg::new(1 << 20);
+    let r: &'static [u8] =
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n6\r\n world\r\n0\r\n\r\n";
+    let (st, _, body) = observed(&e, r, &cfg);
+    assert_eq!((st, body.as_slice()), (200, b"hello world".as_slice()));
+    assert_eq!(cfg.body(), b"hello world");
+    assert_eq!(cfg.ended(), [Ended::Complete]);
+}
+
+// @spec EGR-RESP-001
+#[test]
+fn resp_001_decoded_for_the_observer_forwarded_as_sent() {
+    let plain: Vec<u8> = (0..50_000u32)
+        .flat_map(|i| format!("line {i}\n").into_bytes())
+        .collect();
+    for (name, enc) in [
+        ("gzip", gzip(&plain)),
+        ("deflate", zlib(&plain)),
+        ("br", br(&plain)),
+    ] {
+        let e = start(Opts::default());
+        let cfg = ObsCfg::new(1 << 22);
+        let (st, head, body) = observed(&e, reply(Some(name), &enc), &cfg);
+        assert_eq!(st, 200, "{name}");
+        // The client gets exactly what the upstream sent (no scrubber here).
+        assert_eq!(body, enc, "{name}: forwarded unchanged");
+        assert!(
+            head.to_ascii_lowercase()
+                .contains(&format!("content-encoding: {name}")),
+            "{name}: {head}"
+        );
+        // The observer gets the decoded body.
+        assert_eq!(cfg.body(), plain, "{name}: decoded for the observer");
+        assert_eq!(cfg.ended(), [Ended::Complete], "{name}");
+    }
+}
+
+// @spec EGR-RESP-001
+#[test]
+fn resp_001_observer_sees_bytes_before_the_scrubber() {
+    let e = start(Opts::default());
+    *e.hooks.scrub.lock().unwrap() = Some(("SECRET".into(), "******".into()));
+    let cfg = ObsCfg::new(1 << 20);
+    let (st, _, body) = observed(&e, reply(None, b"a SECRET b"), &cfg);
+    assert_eq!(st, 200);
+    assert_eq!(body, b"a ****** b", "the client gets the scrubbed body");
+    assert_eq!(
+        cfg.body(),
+        b"a SECRET b",
+        "the observer reads the host's answer"
+    );
+}
+
+// @spec EGR-RESP-001
+#[test]
+fn resp_001_observed_before_the_client_gets_the_bytes() {
+    let e = start(Opts::default());
+    let hold = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let mut cfg = ObsCfg::new(1 << 20);
+    cfg.hold = Some(hold.clone());
+    let (a, _) = serve(
+        Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
+        reply(None, b"payload"),
+    );
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.observe.lock().unwrap() = Some(cfg.clone());
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    write!(t, "GET /x HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+    t.sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let (st, head) = read_status(&mut t);
+    assert_eq!(st, 200, "{head}");
+    // The observer holds its first run: no body byte reaches the client meanwhile.
+    t.sock
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut b = [0u8; 16];
+    assert!(
+        t.read(&mut b).is_err(),
+        "no body before the observer has read it"
+    );
+    *hold.0.lock().unwrap() = true;
+    hold.1.notify_all();
+    t.sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut body = vec![0; 7];
+    t.read_exact(&mut body).unwrap();
+    assert_eq!(body, b"payload");
+}
+
+// @spec EGR-RESP-001
+#[test]
+fn resp_001_no_observer_calls_for_a_denied_request() {
+    let e = start(Opts::default());
+    *e.hooks.req_verdict.lock().unwrap() = Verdict::Deny {
+        reason: "gate_rule".into(),
+        body: "no".into(),
+    };
+    let cfg = ObsCfg::new(1 << 20);
+    let (st, _, _) = observed(&e, reply(None, b"never"), &cfg);
+    assert_eq!(st, 403);
+    assert_eq!(
+        cfg.calls(),
+        [],
+        "a request muzzle answered itself isn't observed"
+    );
+}
+
+// @spec EGR-RESP-002
+#[test]
+fn resp_002_short_body_is_cut_off() {
+    let e = start(Opts::default());
+    let cfg = ObsCfg::new(1 << 20);
+    let (a, _) = serve_tls_raw(&e, |mut io| {
+        let mut r = BufReader::new(Rw(&mut *io as *mut dyn ReadWrite));
+        let _ = read_req(&mut r);
+        let _ = io.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc");
+        let _ = io.flush();
+    });
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.observe.lock().unwrap() = Some(cfg.clone());
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    t.sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(t, "GET /x HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+    let (st, _) = read_status(&mut t);
+    assert_eq!(st, 200);
+    let mut rest = vec![];
+    let _ = t.read_to_end(&mut rest);
+    assert_eq!(rest, b"abc");
+    until("the observer is told", || !cfg.ends().is_empty());
+    assert_eq!(cfg.body(), b"abc");
+    assert_eq!(cfg.ended(), [Ended::CutOff]);
+}
+
+/// A TLS upstream for api.example.com that runs `f` on each connection after the handshake.
+fn serve_tls_raw(e: &Env, f: fn(Box<dyn ReadWrite>)) -> (SocketAddr, Arc<Seen>) {
+    let cfg = e.up_ca.server(&["api.example.com"], &[b"http/1.1"]);
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Arc::new(Seen::default());
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(c) = c else { return };
+            s2.accepts.fetch_add(1, Ordering::SeqCst);
+            let cfg = cfg.clone();
+            std::thread::spawn(move || {
+                let mut conn =
+                    rustls::StreamOwned::new(rustls::ServerConnection::new(cfg).unwrap(), c);
+                if conn.conn.complete_io(&mut conn.sock).is_err() {
+                    return;
+                }
+                f(Box::new(conn));
+            });
+        }
+    });
+    (addr, seen)
+}
+
+// @spec EGR-RESP-002
+#[test]
+fn resp_002_corrupt_encoding_cuts_off_the_observer_only() {
+    let e = start(Opts::default());
+    let cfg = ObsCfg::new(1 << 20);
+    let junk = b"this is not gzip at all, not even close".to_vec();
+    let (st, _, body) = observed(&e, reply(Some("gzip"), &junk), &cfg);
+    assert_eq!(st, 200);
+    assert_eq!(body, junk, "the response is forwarded as sent");
+    assert_eq!(cfg.ended(), [Ended::CutOff]);
+    assert!(
+        cfg.calls()
+            .iter()
+            .rev()
+            .skip(1)
+            .all(|c| !matches!(c, Call::End(_)))
+    );
+}
+
+// @spec EGR-RESP-002
+#[test]
+fn resp_002_panicking_observer_leaves_the_response_intact() {
+    let e = start(Opts::default());
+    let mut cfg = ObsCfg::new(1 << 20);
+    cfg.panic_on_body = true;
+    let (a, _) = serve(
+        Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
+        reply(None, b"still here"),
+    );
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.observe.lock().unwrap() = Some(cfg.clone());
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    t.sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    // Two requests on the connection: the panic affects neither response.
+    for _ in 0..2 {
+        write!(t, "GET /x HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+        let (st, _, body) = read_any(&mut t);
+        assert_eq!((st, body.as_slice()), (200, b"still here".as_slice()));
+    }
+    assert_eq!(
+        cfg.ends(),
+        [],
+        "nothing more is passed to an observer that panicked"
+    );
+}
+
+// @spec EGR-RESP-003
+#[test]
+fn resp_003_interim_responses_not_passed() {
+    let e = start(Opts::default());
+    let cfg = ObsCfg::new(1 << 20);
+    let r: &'static [u8] =
+        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a>\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let (st, _, body) = observed(&e, r, &cfg);
+    assert_eq!((st, body.as_slice()), (200, b"ok".as_slice()));
+    assert_eq!(cfg.heads(), [200]);
+}
+
+// @spec EGR-RESP-003
+#[test]
+fn resp_003_redialed_request_observed_once() {
+    let e = start(Opts::default());
+    let (a, seen) = serve_idle(
+        Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
+        OK,
+        Some(Duration::from_millis(300)),
+    );
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(1500);
+    let cfg = ObsCfg::new(1 << 20);
+    *e.hooks.observe.lock().unwrap() = Some(cfg.clone());
+    let (st, _, body) = intercepted_get(&e);
+    assert_eq!((st, body.as_slice()), (200, b"ok".as_slice()));
+    assert_eq!(
+        seen.accepts.load(Ordering::SeqCst),
+        2,
+        "the request was redialed"
+    );
+    assert_eq!(cfg.heads(), [200]);
+    assert_eq!(cfg.body(), b"ok");
+    assert_eq!(cfg.ended(), [Ended::Complete]);
+}
+
+// @spec EGR-RESP-004
+#[test]
+fn resp_004_runs_are_bounded() {
+    assert_eq!(MAX_RUN, 64 * 1024);
+    let e = start(Opts::default());
+    let plain: Vec<u8> = (0..2_000_000u32).map(|i| (i % 251) as u8).collect();
+    let cfg = ObsCfg::new(1 << 22);
+    let (st, _, body) = observed(&e, reply(None, &plain), &cfg);
+    assert_eq!(st, 200);
+    assert_eq!(body, plain);
+    assert!(
+        cfg.runs()
+            .iter()
+            .all(|r| !r.is_empty() && r.len() <= MAX_RUN)
+    );
+    assert_eq!(cfg.body(), plain);
+    assert_eq!(cfg.ended(), [Ended::Complete]);
+}
+
+// @spec EGR-RESP-004
+#[test]
+fn resp_004_decompression_bomb_cut_off_at_the_limit() {
+    let e = start(Opts::default());
+    // 64 MiB of zeros: about 64 KiB compressed.
+    let bomb = gzip(&vec![0u8; 64 << 20]);
+    assert!(bomb.len() < 200 * 1024, "{}", bomb.len());
+    let limit = 1 << 20;
+    let cfg = ObsCfg::new(limit);
+    let (st, _, body) = observed(&e, reply(Some("gzip"), &bomb), &cfg);
+    assert_eq!(st, 200);
+    assert_eq!(body, bomb, "forwarded as sent, whole");
+    let runs = cfg.runs();
+    assert!(
+        runs.iter().all(|r| r.len() <= MAX_RUN),
+        "every run at most 64 KiB"
+    );
+    assert!(
+        cfg.body().len() <= limit,
+        "never past the limit: {}",
+        cfg.body().len()
+    );
+    assert_eq!(cfg.ended(), [Ended::CutOff]);
+}
+
+// @spec EGR-RESP-004
+#[test]
+fn resp_004_done_stops_the_feed() {
+    let e = start(Opts::default());
+    let plain: Vec<u8> = (0..600_000u32).map(|i| (i % 7) as u8).collect();
+    for (enc, wire) in [(None, plain.clone()), (Some("gzip"), gzip(&plain))] {
+        let mut cfg = ObsCfg::new(1 << 22);
+        cfg.done_after = Some(1);
+        let (st, _, body) = observed(&e, reply(enc, &wire), &cfg);
+        assert_eq!(st, 200);
+        assert_eq!(
+            body, wire,
+            "{enc:?}: the whole response still reaches the client"
+        );
+        assert_eq!(cfg.runs().len(), 1, "{enc:?}: nothing after Done");
+        assert_eq!(cfg.ends(), [], "{enc:?}: no end after Done");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Proxy credentials (EGR-AUTH-002, EGR-AUTH-006)
+
+/// The proxy closed the connection: end of stream, not a read timeout.
+fn eof(c: &mut TcpStream) -> bool {
+    c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut b = [0u8; 64];
+    match c.read(&mut b) {
+        Ok(0) => true,
+        Ok(_) => false,
+        Err(e) => !matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ),
+    }
+}
+
+fn basic(user_pass: &str) -> String {
+    format!(
+        "Basic {}",
+        base64::engine::general_purpose::STANDARD.encode(user_pass)
+    )
+}
+
+// @spec EGR-AUTH-002
+#[test]
+fn auth_002_challenge_recorded_not_as_a_denial() {
+    let e = start(Opts::default());
+    let mut c = e.client();
+    write!(
+        c,
+        "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\n\r\n"
+    )
+    .unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    until("the challenge is recorded", || {
+        e.hooks.net_requests().iter().any(|d| {
+            d.get("decision").and_then(|v| v.as_str()) == Some("challenge")
+                && format!("{d:?}").contains("proxy_auth_required")
+        })
+    });
+    assert!(
+        e.hooks
+            .net_requests()
+            .iter()
+            .all(|d| d.get("decision").and_then(|v| v.as_str()) != Some("deny")),
+        "a challenge isn't a denial"
+    );
+}
+
+// @spec EGR-AUTH-006
+#[test]
+fn auth_006_token_in_authorization_on_connect() {
+    let e = start(Opts::default());
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nAuthorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    assert_eq!(
+        read_status(&mut c).0,
+        200,
+        "Maven 3.9.11's header is accepted"
+    );
+    // Proxy-Authorization wins when both are present.
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nProxy-Authorization: {}\r\nAuthorization: {}\r\n\r\n", auth(TOKEN), auth("wrong")).unwrap();
+    assert_eq!(read_status(&mut c).0, 200);
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nProxy-Authorization: {}\r\nAuthorization: {}\r\n\r\n", auth("wrong"), auth(TOKEN)).unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    assert!(eof(&mut c));
+}
+
+// @spec EGR-AUTH-006, EGR-AUTH-003
+#[test]
+fn auth_006_wrong_token_in_authorization_is_a_failure() {
+    let e = start(Opts::default());
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nAuthorization: {}\r\n\r\n", auth("wrong")).unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    assert!(eof(&mut c), "closed, like a wrong Proxy-Authorization");
+    assert!(e.hooks.has_reason("client_unauthenticated"));
+    assert!(!format!("{:?}", e.hooks.events.lock().unwrap()).contains(TOKEN));
+}
+
+// @spec EGR-AUTH-006, EGR-AUTH-004
+#[test]
+fn auth_006_wrong_tokens_count_toward_the_failure_limit() {
+    let e = start(Opts::default());
+    let t0 = Instant::now();
+    let mut statuses = vec![];
+    for _ in 0..25 {
+        let mut c = e.client();
+        write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nAuthorization: {}\r\n\r\n", auth("guess")).unwrap();
+        statuses.push(read_status(&mut c).0);
+    }
+    assert!(
+        t0.elapsed() < Duration::from_millis(900),
+        "within one second: {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(&statuses[..20], &[407; 20]);
+    assert_eq!(
+        &statuses[20..],
+        &[0; 5],
+        "past 20 failures: closed without a response"
+    );
+}
+
+// @spec EGR-AUTH-006
+#[test]
+fn auth_006_other_authorization_values_are_challenged() {
+    let e = start(Opts::default());
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    for v in [
+        basic(&format!("someone:{TOKEN}")),
+        basic("muzzle"),
+        "Bearer abc".to_string(),
+        "Basic !!!notbase64".to_string(),
+        "Basic".to_string(),
+    ] {
+        let mut c = e.client();
+        write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nAuthorization: {v}\r\n\r\n").unwrap();
+        let (st, head) = read_status(&mut c);
+        assert_eq!(st, 407, "{v}");
+        assert!(
+            head.contains("Proxy-Authenticate: Basic realm=\"muzzle\""),
+            "{v}: {head}"
+        );
+        // Kept open: the retry with proxy credentials works on the same connection.
+        write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+        assert_eq!(read_status(&mut c).0, 200, "{v}: retry");
+    }
+    assert!(
+        !e.hooks.has_reason("client_unauthenticated"),
+        "none of these is a guess"
+    );
+}
+
+// @spec EGR-AUTH-006
+#[test]
+fn auth_006_forward_requests_authorization_is_the_origins() {
+    let e = start(Opts::default());
+    let (a, seen) = serve(None, OK);
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    write!(c, "GET http://plain.example.com/ HTTP/1.1\r\nHost: plain.example.com\r\nAuthorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    let (st, head) = read_status(&mut c);
+    assert_eq!(st, 407, "{head}");
+    assert_eq!(seen.heads.lock().unwrap().len(), 0, "nothing forwarded");
+}
+
+// @spec EGR-RESP-002
+#[test]
+fn resp_002_client_gone_is_cut_off() {
+    let e = start(Opts::default());
+    // The upstream sends part of a long body, waits, then the rest.
+    let (a, _) = serve_tls_raw(&e, |mut io| {
+        let mut r = BufReader::new(Rw(&mut *io as *mut dyn ReadWrite));
+        let _ = read_req(&mut r);
+        let _ = io.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 200000\r\n\r\nfirst");
+        let _ = io.flush();
+        std::thread::sleep(Duration::from_millis(1500));
+        let _ = io.write_all(&vec![b'x'; 199_995]);
+        let _ = io.flush();
+    });
+    e.route("203.0.113.1", 443, a);
+    let cfg = ObsCfg::new(1 << 20);
+    *e.hooks.observe.lock().unwrap() = Some(cfg.clone());
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    t.sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(t, "GET /x HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+    assert_eq!(read_status(&mut t).0, 200);
+    let mut b = [0u8; 5];
+    t.read_exact(&mut b).unwrap();
+    // The client goes away mid-body.
+    let _ = t.sock.shutdown(Shutdown::Both);
+    drop(t);
+    until("the observer is told", || !cfg.ends().is_empty());
+    assert_eq!(cfg.ended(), [Ended::CutOff]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Peer attribution (EGR-AUTH-007, EGR-AUTH-008)
+
+/// A platform that answers the peer question with `yes`, counting the questions.
+struct PeerLoop {
+    yes: bool,
+    asked: Mutex<Vec<(SocketAddr, SocketAddr)>>,
+}
+
+impl PeerLoop {
+    fn new(yes: bool) -> Arc<PeerLoop> {
+        Arc::new(PeerLoop {
+            yes,
+            asked: Mutex::default(),
+        })
+    }
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+impl Loopback for PeerLoop {
+    fn listed(&self, _: u16) -> bool {
+        false
+    }
+    fn session_listened(&self, _: u16) -> bool {
+        false
+    }
+    fn peer_in_session(&self, peer: SocketAddr, proxy: SocketAddr) -> bool {
+        self.asked.lock().unwrap().push((peer, proxy));
+        self.yes
+    }
+}
+
+fn peer_env(yes: bool) -> (Env, Arc<PeerLoop>) {
+    let l = PeerLoop::new(yes);
+    let e = start(Opts {
+        loopback: Some(l.clone()),
+        ..Opts::default()
+    });
+    (e, l)
+}
+
+fn decision(d: &serde_json::Map<String, serde_json::Value>) -> &str {
+    d.get("decision").and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn field<'a>(d: &'a serde_json::Map<String, serde_json::Value>, k: &str) -> Option<&'a str> {
+    d.get(k).and_then(|v| v.as_str())
+}
+
+const NOCREDS_CONNECT: &str =
+    "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\n\r\n";
+
+// A client sending no credentials whose connection the platform attributes to the session is
+// served; the platform is asked with the client's address and the proxy's.
+// @spec EGR-AUTH-007
+#[test]
+fn auth_007_attributed_peer_served_without_credentials() {
+    let (e, l) = peer_env(true);
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    let me = c.local_addr().unwrap();
+    write!(c, "{NOCREDS_CONNECT}").unwrap();
+    assert_eq!(read_status(&mut c).0, 200);
+    assert_eq!(
+        *l.asked.lock().unwrap(),
+        [(me, e.proxy.addr())],
+        "asked once, about this connection"
+    );
+    until("the CONNECT is recorded", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .any(|d| field(d, "method") == Some("CONNECT") && decision(d) == "allow")
+    });
+    let r = e.hooks.net_requests();
+    let rec = r
+        .iter()
+        .find(|d| field(d, "method") == Some("CONNECT") && decision(d) == "allow")
+        .unwrap();
+    assert_eq!(field(rec, "client"), Some("peer"), "{rec:?}");
+    assert!(
+        r.iter().all(|d| decision(d) != "challenge"),
+        "no challenge: {r:?}"
+    );
+}
+
+// The answer holds for the connection: later credential-less requests on it are served
+// without asking again, and each record says so.
+// @spec EGR-AUTH-007
+#[test]
+fn auth_007_answer_held_for_the_connection() {
+    let (e, l) = peer_env(true);
+    let (a, seen) = serve(None, OK);
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    for i in 0..3 {
+        write!(
+            c,
+            "GET http://plain.example.com/{i} HTTP/1.1\r\nHost: plain.example.com\r\n\r\n"
+        )
+        .unwrap();
+        let (st, head) = read_status(&mut c);
+        assert_eq!(st, 200, "request {i}: {head}");
+        let mut b = [0u8; 2];
+        c.read_exact(&mut b).unwrap();
+    }
+    assert_eq!(l.asked(), 1, "one lookup per connection");
+    assert!(!seen.heads.lock().unwrap().is_empty());
+    until("three forward requests recorded", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .filter(|d| field(d, "method") == Some("GET") && decision(d) == "allow")
+            .count()
+            == 3
+    });
+    for d in e
+        .hooks
+        .net_requests()
+        .iter()
+        .filter(|d| field(d, "method") == Some("GET"))
+    {
+        assert_eq!(field(d, "client"), Some("peer"), "{d:?}");
+    }
+}
+
+// Not attributed: the challenge, recorded with the destination; the token on the same
+// connection still works, and that request isn't marked as a peer's.
+// @spec EGR-AUTH-007, EGR-AUTH-002
+#[test]
+fn auth_007_not_attributed_is_challenged_and_token_still_works() {
+    let (e, l) = peer_env(false);
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    write!(c, "{NOCREDS_CONNECT}").unwrap();
+    let (st, head) = read_status(&mut c);
+    assert_eq!(st, 407);
+    assert!(
+        head.contains("Proxy-Authenticate: Basic realm=\"muzzle\""),
+        "{head}"
+    );
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    assert_eq!(read_status(&mut c).0, 200, "retry with the token");
+    assert_eq!(l.asked(), 1, "the token request isn't looked up");
+    until("both recorded", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .any(|d| field(d, "method") == Some("CONNECT") && decision(d) == "allow")
+    });
+    let r = e.hooks.net_requests();
+    let ok = r
+        .iter()
+        .find(|d| field(d, "method") == Some("CONNECT") && decision(d) == "allow")
+        .unwrap();
+    assert_eq!(
+        field(ok, "client"),
+        None,
+        "authenticated by the token: {ok:?}"
+    );
+}
+
+// Credentials present, valid or not, are never looked up; wrong ones still fail even when
+// the platform would have said yes.
+// @spec EGR-AUTH-007
+#[test]
+fn auth_007_present_credentials_are_never_looked_up() {
+    let (e, l) = peer_env(true);
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let (st, _) = e.connect("tunnel.example.com:443");
+    assert_eq!(st, 200);
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nProxy-Authorization: {}\r\n\r\n", auth("wrong")).unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    assert!(eof(&mut c), "a wrong token closes the connection");
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nAuthorization: {}\r\n\r\n", auth("wrong")).unwrap();
+    assert_eq!(read_status(&mut c).0, 407, "Maven's header, wrong token");
+    assert_eq!(l.asked(), 0);
+    assert!(e.hooks.has_reason("client_unauthenticated"));
+}
+
+// Authorization holding someone else's credentials is no proxy credentials: looked up.
+// @spec EGR-AUTH-007, EGR-AUTH-006
+#[test]
+fn auth_007_other_authorization_is_looked_up() {
+    let (e, l) = peer_env(true);
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nAuthorization: Bearer abc\r\n\r\n").unwrap();
+    assert_eq!(read_status(&mut c).0, 200);
+    assert_eq!(l.asked(), 1);
+}
+
+/// Every port is published: the Linux connect supervisor let these connections through.
+struct AllPublished;
+impl PeerPorts for AllPublished {
+    fn is_published(&self, _: u16) -> bool {
+        true
+    }
+}
+
+// Linux: a connection that passed the published-peer-port check is the session's; the
+// platform lookup isn't asked.
+// @spec EGR-AUTH-007, EGR-AUTH-005
+#[test]
+fn auth_007_linux_published_peer_is_the_sessions() {
+    let l = PeerLoop::new(false);
+    let e = start(Opts {
+        peer_ports: Some(Arc::new(AllPublished)),
+        loopback: Some(l.clone()),
+        ..Opts::default()
+    });
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    write!(c, "{NOCREDS_CONNECT}").unwrap();
+    assert_eq!(read_status(&mut c).0, 200);
+    assert_eq!(l.asked(), 0, "Linux doesn't ask the lookup");
+    until("recorded as a peer's", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .any(|d| field(d, "method") == Some("CONNECT") && field(d, "client") == Some("peer"))
+    });
+}
+
+// Lookups answering no count toward the failure limit; past it, credential-less connections
+// are closed without a response and without a lookup.
+// @spec EGR-AUTH-008, EGR-AUTH-004
+#[test]
+fn auth_008_failed_lookups_count_toward_the_limit() {
+    let (e, l) = peer_env(false);
+    let t0 = Instant::now();
+    let mut statuses = vec![];
+    for _ in 0..25 {
+        let mut c = e.client();
+        write!(c, "{NOCREDS_CONNECT}").unwrap();
+        statuses.push(read_status(&mut c).0);
+    }
+    assert!(
+        t0.elapsed() < Duration::from_millis(900),
+        "within one second: {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(&statuses[..20], &[407; 20]);
+    assert_eq!(
+        &statuses[20..],
+        &[0; 5],
+        "past 20: closed without a response"
+    );
+    assert_eq!(l.asked(), 20, "no lookup once the limit is reached");
+}
+
+// A connection's no is reused for its later requests and counted once: many challenges on
+// one connection don't trip the limit for the next one.
+// @spec EGR-AUTH-008
+#[test]
+fn auth_008_reused_answer_is_not_counted_again() {
+    let (e, l) = peer_env(false);
+    let mut c = e.client();
+    for i in 0..25 {
+        write!(c, "{NOCREDS_CONNECT}").unwrap();
+        assert_eq!(read_status(&mut c).0, 407, "challenge {i}");
+    }
+    assert_eq!(l.asked(), 1);
+    let mut c2 = e.client();
+    write!(c2, "{NOCREDS_CONNECT}").unwrap();
+    assert_eq!(
+        read_status(&mut c2).0,
+        407,
+        "still answered: the limit isn't reached"
+    );
+    assert_eq!(l.asked(), 2);
+}
+
+// The challenge record names where the request was going.
+// @spec EGR-AUTH-002
+#[test]
+fn auth_002_challenge_record_carries_the_destination() {
+    let e = start(Opts::default());
+    let mut c = e.client();
+    write!(c, "{NOCREDS_CONNECT}").unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    write!(
+        c,
+        "GET http://plain.example.com/x?q=1 HTTP/1.1\r\nHost: plain.example.com\r\n\r\n"
+    )
+    .unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    // A target that doesn't parse: the challenge, recorded without a destination.
+    write!(c, "CONNECT nohostport HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    until("three challenges", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .filter(|d| decision(d) == "challenge")
+            .count()
+            == 3
+    });
+    let ch: Vec<_> = e
+        .hooks
+        .net_requests()
+        .into_iter()
+        .filter(|d| decision(d) == "challenge")
+        .collect();
+    assert_eq!(
+        field(&ch[0], "dest"),
+        Some("tunnel.example.com:443"),
+        "{:?}",
+        ch[0]
+    );
+    assert_eq!(
+        field(&ch[0], "host"),
+        Some("tunnel.example.com"),
+        "{:?}",
+        ch[0]
+    );
+    assert_eq!(
+        field(&ch[1], "dest"),
+        Some("plain.example.com:80"),
+        "{:?}",
+        ch[1]
+    );
+    assert_eq!(
+        field(&ch[1], "host"),
+        Some("plain.example.com"),
+        "{:?}",
+        ch[1]
+    );
+    assert_eq!(field(&ch[1], "path"), Some("/x"), "{:?}", ch[1]);
+    assert_eq!(
+        ch[1].get("query_keys"),
+        Some(&serde_json::json!(["q"])),
+        "keys only, never values: {:?}",
+        ch[1]
+    );
+    assert_eq!(field(&ch[2], "dest"), None, "{:?}", ch[2]);
+    for d in &ch {
+        assert_eq!(field(d, "reason"), Some("proxy_auth_required"));
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// EGR-REQ-011: the shape of a denial body
+
+const LINE: &str = "muzzle: blocked: \"q\" here\n";
+
+/// The JSON shape of a denial line: both fields, the line without its newline.
+fn as_json(line: &str) -> serde_json::Value {
+    let l = line.trim_end_matches('\n');
+    serde_json::json!({"message": l, "error": l})
+}
+
+fn parse(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body:?}"))
+}
+
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+/// A forward request to `host` with an optional Accept header, refused because the host isn't
+/// allowed: (status, Content-Type, X-Muzzle-Denied, body).
+fn denied_forward(host: &str, accept: Option<&str>) -> (u16, String, String, String) {
+    let e = start(Opts::default());
+    let mut c = e.client();
+    let accept = accept
+        .map(|a| format!("Accept: {a}\r\n"))
+        .unwrap_or_default();
+    write!(
+        c,
+        "GET http://{host}/x HTTP/1.1\r\nHost: {host}\r\n{accept}Proxy-Authorization: {}\r\n\r\n",
+        auth(TOKEN)
+    )
+    .unwrap();
+    let (st, head, body) = read_response(&mut c);
+    (
+        st,
+        header_value(&head, "content-type")
+            .unwrap_or("")
+            .to_string(),
+        header_value(&head, "x-muzzle-denied")
+            .unwrap_or("")
+            .to_string(),
+        String::from_utf8(body).unwrap(),
+    )
+}
+
+// A client that asks for JSON gets GitHub's and npm's error shape; everyone else the line.
+// @spec EGR-REQ-011, EGR-REQ-008
+#[test]
+fn req_011_json_when_accept_names_json() {
+    let (st, ct, reason, line) = denied_forward("other.example.com", None);
+    assert_eq!(
+        (st, ct.as_str(), reason.as_str()),
+        (403, "text/plain; charset=utf-8", "not_allowlisted")
+    );
+    assert!(
+        line.starts_with("muzzle: ") && line.ends_with('\n') && line.matches('\n').count() == 1,
+        "{line:?}"
+    );
+    let json = [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/vnd.github+json",
+        "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*",
+        "text/json",
+        "application/problem+json;q=0.5",
+        "APPLICATION/JSON",
+        "Application/Vnd.GitHub+JSON",
+    ];
+    for a in json {
+        let (st, ct, reason, body) = denied_forward("other.example.com", Some(a));
+        assert_eq!(
+            (st, ct.as_str(), reason.as_str()),
+            (403, "application/json; charset=utf-8", "not_allowlisted"),
+            "Accept: {a}"
+        );
+        assert_eq!(parse(&body), as_json(&line), "Accept: {a}");
+    }
+    for a in [
+        Some("*/*"),
+        Some("text/html, */*;q=0.8"),
+        Some("application/jsonx"),
+        Some("application/x-ndjson-stream"),
+        Some("text/plain"),
+    ] {
+        assert_eq!(
+            denied_forward("other.example.com", a),
+            (
+                403,
+                "text/plain; charset=utf-8".to_string(),
+                "not_allowlisted".to_string(),
+                line.clone()
+            ),
+            "Accept: {a:?}"
+        );
+    }
+}
+
+// GitHub's API hosts get JSON whatever the client accepts (gh api sends */*); github.com
+// itself doesn't.
+// @spec EGR-REQ-011
+#[test]
+fn req_011_json_for_github_api_hosts() {
+    // These hosts get JSON whatever Accept says, so the line is checked inside it.
+    for host in ["api.github.com", "uploads.github.com"] {
+        for a in [None, Some("*/*"), Some("text/plain")] {
+            let (st, ct, reason, body) = denied_forward(host, a);
+            assert_eq!(
+                (st, ct.as_str(), reason.as_str()),
+                (403, "application/json; charset=utf-8", "not_allowlisted"),
+                "{host} {a:?}"
+            );
+            let v = parse(&body);
+            let line = v["message"].as_str().unwrap_or_default();
+            assert!(
+                line.starts_with("muzzle: ") && line.contains(host) && !line.contains('\n'),
+                "{host} {a:?}: {body}"
+            );
+            assert_eq!(v, as_json(line), "{host} {a:?}");
+        }
+    }
+    let (_, ct, _, body) = denied_forward("github.com", Some("*/*"));
+    assert_eq!(ct, "text/plain; charset=utf-8");
+    assert!(body.starts_with("muzzle: "), "{body}");
+}
+
+// A refused CONNECT keeps the text body, even when it names a GitHub API host or sends Accept.
+// @spec EGR-REQ-011
+#[test]
+fn req_011_connect_keeps_text() {
+    let e = start(Opts::default());
+    let mut c = e.client();
+    write!(
+        c,
+        "CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nAccept: application/json\r\nProxy-Authorization: {}\r\n\r\n",
+        auth(TOKEN)
+    )
+    .unwrap();
+    let (st, head, body) = read_response(&mut c);
+    assert_eq!(st, 403);
+    assert_eq!(
+        header_value(&head, "content-type"),
+        Some("text/plain; charset=utf-8"),
+        "{head}"
+    );
+    let body = String::from_utf8(body).unwrap();
+    assert!(
+        body.starts_with("muzzle: ") && body.ends_with('\n'),
+        "{body:?}"
+    );
+}
+
+// An intercepted request denied by a gate rule takes the same shapes.
+// @spec EGR-REQ-011
+#[test]
+fn req_011_intercepted_denial() {
+    for (accept, json) in [("application/json", true), ("*/*", false)] {
+        let e = start(Opts::default());
+        *e.hooks.req_verdict.lock().unwrap() = Verdict::Deny {
+            reason: "gate_denied:del".into(),
+            body: LINE.into(),
+        };
+        let up = e.https_upstream("203.0.113.1", &["api.example.com"], &[]);
+        let (st, c) = e.connect("api.example.com:443");
+        assert_eq!(st, 200);
+        let mut t = e.tls(c, "api.example.com", &[]);
+        write!(
+            t,
+            "DELETE /repos/o/r HTTP/1.1\r\nHost: api.example.com\r\nAccept: {accept}\r\n\r\n"
+        )
+        .unwrap();
+        let (st, head, body) = read_response(&mut t);
+        let body = String::from_utf8(body).unwrap();
+        assert_eq!(st, 403, "{accept}");
+        assert_eq!(
+            header_value(&head, "x-muzzle-denied"),
+            Some("gate_denied:del")
+        );
+        if json {
+            assert_eq!(
+                header_value(&head, "content-type"),
+                Some("application/json; charset=utf-8"),
+                "{head}"
+            );
+            assert_eq!(parse(&body), as_json(LINE));
+        } else {
+            assert_eq!(
+                header_value(&head, "content-type"),
+                Some("text/plain; charset=utf-8"),
+                "{head}"
+            );
+            assert_eq!(body, LINE);
+        }
+        assert!(up.heads.lock().unwrap().is_empty(), "never forwarded");
+    }
+}
+
+// 421 refusals carry the same shapes.
+// @spec EGR-REQ-011
+#[test]
+fn req_011_misdirected_json() {
+    let e = start(Opts::default());
+    let up = e.https_upstream("203.0.113.1", &["api.example.com"], &[]);
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[]);
+    t.write_all(b"GET /x HTTP/1.1\r\nHost: other.example.com\r\nAccept: application/json\r\n\r\n")
+        .unwrap();
+    let (st, head, body) = read_response(&mut t);
+    assert_eq!(st, 421);
+    assert_eq!(
+        header_value(&head, "x-muzzle-denied"),
+        Some("host_mismatch")
+    );
+    assert_eq!(
+        header_value(&head, "content-type"),
+        Some("application/json; charset=utf-8"),
+        "{head}"
+    );
+    assert_eq!(
+        parse(&String::from_utf8(body).unwrap()),
+        as_json("muzzle: this connection is for api.example.com:443")
+    );
+    let _ = up;
 }

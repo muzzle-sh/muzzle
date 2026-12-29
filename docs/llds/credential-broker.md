@@ -140,6 +140,17 @@ So after capturing the values, and before spawning anything, CRED overwrites eac
   - long enough never to appear by accident;
   - no characters that need escaping in headers, URLs or JSON.
 
+### Credential-bearing config files
+
+Some tools keep secrets in the same file as ordinary settings: `gh`'s `hosts.yml` beside `config.yml`, Cargo's `config.toml` (a `token` key), Docker's `config.json` (`auths`, `credsStore`, `credHelpers`). The real file stays sealed at the kernel boundary (POL-PROT-001), and CRED never brokers it as a whole. When the sealed file makes the tool warn, crash or lose its settings, the CLI stages a session-private copy that carries none of the secret-bearing parts, and points the tool at it with the tool's own variable (`GH_CONFIG_DIR`, `CARGO_HOME`, `DOCKER_CONFIG`; CLI § Base layer). The rules:
+
+- **Allowlist over denylist** where the format allows it: a staged copy keeps only keys known to be non-secret, so a key the tool adds later is dropped until reviewed. Docker's copy is rebuilt from an allowlist; Cargo's is copied only when no `token` or `credential-provider` key appears; `gh`'s secret file is never opened.
+- **Read once by the supervisor**, without following symlinks and size-capped; the agent never gets a read grant on the original.
+- **Key material stays behind**: files that are themselves secrets (Docker's `contexts/tls`, `hosts.yml`, `credentials.toml`) are never copied.
+- **Discarded with `{tmp}`**: anything the agent writes there, a `docker login` included, never reaches the real file.
+
+The secrets themselves are brokered only where muzzle sees the requests: `gh` and Cargo talk HTTPS through the proxy, so the github and registry credentials work through placeholders. Docker registry credentials are not brokered: the daemon pulls and pushes, over a socket muzzle doesn't proxy (Deferred 5).
+
 ## Request Handling (intercepted and TLS-originated requests)
 
 EGR calls CRED twice per request: `check` before GATE evaluates it, and `substitute` after GATE allows it.
@@ -235,6 +246,7 @@ These are emitted as notices to the CLI after the agent is spawned, off the star
 | Unbound secret-like env vars | Stripped by name, value and shape; `[env] pass` to keep | Pass through | Fail closed: an unbound token in the agent's environment is exactly what muzzle exists to prevent. |
 | muzzle's own environment | Overwrite secret bytes in place before spawning | Leave it | On macOS it is readable by the sandboxed agent. |
 | Resolution timing | `env:` at startup; others on first use, on a resolver thread | All at startup | OS-store reads can take tens of ms or show a dialog. |
+| Tool config files that mix settings and secrets | Original sealed; the CLI stages a sanitized session copy (allowlisted keys) | Read exception on the file; leave the tool broken; parse and broker each secret | A read exception hands the agent the secret; staging fixes the false denial while the real file stays sealed. |
 | Signing schemes | Unsupported in v1 | Proxy-side re-signing | Needs per-API request semantics (SigV4 canonical requests, payload hashing). Enterprise-grade work. |
 
 ## Open Questions & Future Decisions
@@ -259,6 +271,7 @@ Still open (before Phase 5 CRED tests):
 2. Command sources (`cmd:op read …`) for 1Password and similar CLIs.
 3. Short-lived token vending (enterprise).
 4. Mediating agents' own credential files.
+5. Docker registry credentials (the daemon authenticates with what the client sends in `X-Registry-Auth` over the Docker socket, which EGR doesn't see).
 
 ## References
 

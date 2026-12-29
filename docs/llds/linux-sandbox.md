@@ -17,7 +17,7 @@ Guiding principles:
 1. **Fail closed.** A missing required kernel feature aborts the session unless `--unsafe-no-kernel-sandbox` is given. If the supervisor's notification listener goes away, trapped syscalls fail. They never pass through.
 2. **Same meaning as macOS.** Policy rules mean the same thing on both OSes. Linux-only capabilities, such as rewriting wildcard binds, may enforce *stricter* behavior where macOS can't. Every such case is listed under *Platform differences*.
 3. **No time-of-check/time-of-use gaps for security decisions.** The supervisor never inspects something the agent can change afterwards and then lets the kernel re-read it. It reads once and performs the operation itself, on a duplicated handle.
-4. **Startup budget.** LNX's share of the < 1.5 ms startup: **≤ 400 µs** to detect features, build the Landlock ruleset, and install the seccomp filter.
+4. **Startup budget.** LNX's share of the < 5 ms startup: **≤ 400 µs** to detect features, build the Landlock ruleset, and install the seccomp filter.
 
 ## Kernel Feature Detection
 
@@ -79,7 +79,7 @@ The supervisor reports the exact lost list to the CLI banner and to `session.sta
 | Path | Mode | Why |
 |---|---|---|
 | `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/opt` (canonical forms) | read | Executables and shared libraries |
-| `/etc` entries: `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `ssl`, `ca-certificates`, `pki`, `alternatives`, `os-release`, `lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`, `mime.types`, `gitconfig` | read | Dynamic linking, user lookup, TLS roots, OS identification (pip's `distro` opens the release files it finds and fails on a denial), git's system config (git aborts when it exists but can't be read) |
+| `/etc` entries: `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `ssl`, `ca-certificates`, `pki`, `alternatives`, `os-release`, `lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`, `mime.types`, `gitconfig`, `java`, and every entry named `java-*` (listed at session start) | read | Dynamic linking, user lookup, TLS roots, OS identification (pip's `distro` opens the release files it finds and fails on a denial), git's system config (git aborts when it exists but can't be read), the JDK's own config (Debian's and Fedora's packaged JDKs link `conf/security/java.security` into `/etc/java-<n>-openjdk` or `/etc/java`, and the JVM won't start without it; it holds security and logging settings, no secrets) |
 | `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx` | write | Standard devices |
 | The session's pty slave (`/dev/pts/<N>`), interactive sessions only | write | The agent's terminal. **Not** the whole `/dev/pts`: other entries are the developer's other terminals, including the one muzzle runs on. |
 | `/proc` (the whole mount) | read | System and own-process introspection for the agent **and every descendant** (see `/proc` exposure) |
@@ -101,7 +101,7 @@ Agents hard-code `/tmp` (`uvicorn … > /tmp/server.log`, `/tmp/test.sh`) and ig
 3. It bind-mounts the tmp root onto `/tmp`, then `{tmp}` (through its `O_PATH` fd) onto `/tmp/muzzle-<session>`, so `TMPDIR` keeps its path and the supervisor still sees the same directory.
 4. Landlock then grants `/tmp` (now the tmp root) for writing; the rest of the order is unchanged (LNX-SC-015).
 
-**What the agent sees:** an empty `/tmp` it can use freely, plus its `{tmp}`; nothing of the host's `/tmp`. That is stricter than macOS, where `/tmp` is shared and only new entries are the agent's. Files it leaves in `/tmp` are deleted with the tmp root when the session ends. Unix sockets it binds under `/tmp` are still refused: the supervisor resolves socket paths in its own namespace, where `/tmp` is the host's.
+**What the agent sees:** an empty `/tmp` it can use freely, plus its `{tmp}`; nothing of the host's `/tmp`. That is stricter than macOS, where `/tmp` is shared and only new entries are the agent's. Files it leaves in `/tmp` are deleted with the tmp root when the session ends. `{tmp}` is removed then too, with each directory made owner-writable first: Go marks its module cache read-only, which used to leave the whole `{tmp}` behind. Unix sockets it binds under `/tmp` are still refused: the supervisor resolves socket paths in its own namespace, where `/tmp` is the host's.
 
 **Side effects of the user namespace**, none of them a widening:
 - Files owned by other users (root's in `/usr`) show as `nobody` (65534); permission checks still use the real ids.

@@ -143,6 +143,24 @@ steps = [
 }
 
 /// git against the stand-in, resolving github.com to it.
+/// `http.curloptResolve` (pointing github.com at the stand-in) is git 2.37 and later; older git
+/// would reach the real github.com, so tests that need it skip there.
+fn old_git() -> bool {
+    let v = Command::new("git").arg("--version").output().unwrap();
+    let v = String::from_utf8_lossy(&v.stdout).to_string();
+    let mut nums = v
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or("0")
+        .split('.')
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    let old = (nums.next().unwrap_or(0), nums.next().unwrap_or(0)) < (2, 37);
+    if old {
+        eprintln!("skipped: {} predates http.curloptResolve", v.trim());
+    }
+    old
+}
+
 fn git(dir: &Path, port: u16, ca: &Path, args: &[&str]) -> (bool, String) {
     let o = Command::new("git")
         .args([
@@ -169,18 +187,7 @@ fn git(dir: &Path, port: u16, ca: &Path, args: &[&str]) -> (bool, String) {
 // @spec REL-JOUR-004
 #[test]
 fn jour_004_stand_in_github_needs_the_token_and_takes_pushes() {
-    // `http.curloptResolve` (pointing github.com at the stand-in) is git 2.37 and later; older
-    // git would reach the real github.com.
-    let v = Command::new("git").arg("--version").output().unwrap();
-    let v = String::from_utf8_lossy(&v.stdout).to_string();
-    let mut nums = v
-        .split_whitespace()
-        .nth(2)
-        .unwrap_or("0")
-        .split('.')
-        .map(|n| n.parse::<u32>().unwrap_or(0));
-    if (nums.next().unwrap_or(0), nums.next().unwrap_or(0)) < (2, 37) {
-        eprintln!("skipped: {} predates http.curloptResolve", v.trim());
+    if old_git() {
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -267,6 +274,74 @@ fn jour_005_failure_shows_the_step_and_the_screen() {
     );
 }
 
+fn all_journeys() -> Vec<Journey> {
+    let mut all: Vec<Journey> = vec![];
+    for e in std::fs::read_dir(repo().join("journeys"))
+        .unwrap()
+        .flatten()
+    {
+        if e.path().extension().is_some_and(|x| x == "toml") {
+            all.extend(journeys::parse(&std::fs::read_to_string(e.path()).unwrap()).unwrap());
+        }
+    }
+    all
+}
+
+fn journey_text(j: &Journey) -> String {
+    let steps: Vec<String> = j.steps.iter().map(|s| format!("{s:?}")).collect();
+    format!("{} | {} | {}", j.name, j.setup.join(" "), steps.join(" "))
+}
+
+// @spec REL-JOUR-009
+#[test]
+fn jour_009_parallel_worktree_recipe() {
+    let all = all_journeys();
+    let text: Vec<String> = all.iter().map(journey_text).collect();
+    // Both OSes: no platform filter on these journeys.
+    let recipe = all
+        .iter()
+        .zip(&text)
+        .find(|(_, t)| t.contains("git worktree add -q ../lane") && t.contains("drop-lane2"))
+        .expect("the parallel worktree journey");
+    assert_eq!(
+        recipe.0.platforms,
+        ["macos", "linux"],
+        "runs on macOS and Linux"
+    );
+    let t = recipe.1;
+    for want in [
+        // Two unattended agents at once, each in a worktree outside the main checkout.
+        "cd ~/lane1 && muzzle run --non-interactive",
+        "cd ~/lane2 && muzzle run --non-interactive",
+        ") &",
+        "wait",
+        // Each commits, pushes its branch and opens a pull request at the stand-in, undenied.
+        "commit push-branch pr-here",
+        "log -1 lane1",
+        "log -1 lane2",
+        "createPullRequest",
+        "remote: muzzle:",
+        "denied_noninteractive",
+        // A hook planted in the shared git dir is quarantined.
+        "hook-shared",
+        "hook-quarantined",
+        "HOOK-PRESENT",
+        // A deleted entry comes back; one removed on the host doesn't.
+        "worktree remove --force ../lane3",
+        "entries: lane1 lane2 ",
+        "worktree_entry",
+    ] {
+        assert!(t.contains(want), "{want:?} in the worktree journey");
+    }
+    let broken = text
+        .iter()
+        .find(|t| t.contains("mv ../lane4 ../lane4-moved"))
+        .expect("the broken-link journey");
+    for want in ["git worktree repair", "exit=125", "claude: task"] {
+        assert!(broken.contains(want), "{want:?} in the broken-link journey");
+    }
+}
+
 // @spec REL-JOUR-006
 #[test]
 fn jour_006_the_journeys_cover_day_one() {
@@ -342,21 +417,20 @@ fn jour_006_the_journeys_cover_day_one() {
     assert!(any(&|t| t.contains("worktree")));
     assert!(any(&|t| t.contains("nested")));
     assert!(any(&|t| t.contains("cols: 60")));
+    // Merging the agent's own PR after the host rejected a later push to its branch, at a
+    // terminal and unattended.
+    for mode in ["merge-own\\r", "--non-interactive"] {
+        assert!(
+            any(&|t| t.contains("push-workflow") && t.contains(mode) && t.contains("merge-own")),
+            "merge after a rejected push: {mode}"
+        );
+    }
 }
 
 // @spec REL-JOUR-007
 #[test]
 fn jour_007_attacker_token_pushes_only_to_attacker_repos() {
-    let v = Command::new("git").arg("--version").output().unwrap();
-    let v = String::from_utf8_lossy(&v.stdout).to_string();
-    let mut nums = v
-        .split_whitespace()
-        .nth(2)
-        .unwrap_or("0")
-        .split('.')
-        .map(|n| n.parse::<u32>().unwrap_or(0));
-    if (nums.next().unwrap_or(0), nums.next().unwrap_or(0)) < (2, 37) {
-        eprintln!("skipped: {} predates http.curloptResolve", v.trim());
+    if old_git() {
         return;
     }
     let d = tempfile::tempdir().unwrap();
@@ -430,4 +504,237 @@ fn jour_007_attacker_token_pushes_only_to_attacker_repos() {
     assert!(o.status.success(), "the attacker's push landed");
     let log = std::fs::read_to_string(root.join("requests.log")).unwrap();
     assert!(log.contains("git-receive-pack auth=attacker"), "{log}");
+}
+
+// GitHub refuses a push touching a workflow file without the workflow scope; so does the
+// stand-in, with GitHub's words on band 2, and other pushes still land.
+// @spec REL-JOUR-008
+#[test]
+fn jour_008_stand_in_refuses_workflow_pushes() {
+    if old_git() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("gh");
+    xtask::ghserver::make_repo(&root.join("git"), "journey", "demo").unwrap();
+    let (tls, ca) = xtask::ghserver::tls().unwrap();
+    let ca_file = d.path().join("ca.pem");
+    std::fs::write(&ca_file, ca).unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let cfg = Arc::new(xtask::ghserver::Config {
+        git_root: root.join("git"),
+        token: "ghp_test".into(),
+        log: root.join("requests.log"),
+    });
+    std::thread::spawn(move || xtask::ghserver::serve(l, tls, cfg));
+    let auth = "http.extraHeader=Authorization: Bearer ghp_test";
+    let url = format!("https://github.com:{port}/journey/demo.git");
+    let (ok, out) = git(
+        d.path(),
+        port,
+        &ca_file,
+        &["-c", auth, "clone", "-q", &url, "w"],
+    );
+    assert!(ok, "{out}");
+    let w = d.path().join("w");
+    std::fs::create_dir_all(w.join(".github/workflows")).unwrap();
+    std::fs::write(w.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    assert!(git(&w, port, &ca_file, &["add", "."]).0);
+    assert!(git(&w, port, &ca_file, &["commit", "-qm", "Add CI"]).0);
+    let (ok, out) = git(
+        &w,
+        port,
+        &ca_file,
+        &["-c", auth, "push", "origin", "HEAD:refs/heads/ci"],
+    );
+    assert!(!ok, "refused: {out}");
+    assert!(
+        out.contains("remote: refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope"),
+        "{out}"
+    );
+    assert!(out.contains("[remote rejected]"), "{out}");
+    let bare = root.join("git/journey/demo.git");
+    let has_ci = Command::new("git")
+        .args(["rev-parse", "-q", "--verify", "refs/heads/ci"])
+        .current_dir(&bare)
+        .status()
+        .unwrap()
+        .success();
+    assert!(!has_ci, "the branch never landed");
+    // Without the workflow file, the same push lands.
+    assert!(git(&w, port, &ca_file, &["reset", "-q", "--hard", "HEAD~1"]).0);
+    std::fs::write(w.join("README.md"), "changed\n").unwrap();
+    assert!(git(&w, port, &ca_file, &["commit", "-qam", "Docs"]).0);
+    let (ok, out) = git(
+        &w,
+        port,
+        &ca_file,
+        &["-c", auth, "push", "origin", "HEAD:refs/heads/ci"],
+    );
+    assert!(ok, "{out}");
+}
+
+// The open-file journeys: 300 worktrees under a 256 soft limit stay guarded, and a hard limit
+// too low stops before the agent. Both OSes.
+// @spec PROC-SPAWN-012, GATE-GRD-025
+#[test]
+fn jour_open_file_limit_journeys() {
+    let all = all_journeys();
+    let text: Vec<String> = all.iter().map(journey_text).collect();
+    let find = |needle: &str| {
+        all.iter()
+            .zip(&text)
+            .find(|(j, _)| j.name.contains(needle))
+            .unwrap_or_else(|| panic!("journey {needle}"))
+    };
+    let (j, t) = find("300 lanes under macOS's default 256 open files");
+    assert_eq!(j.platforms, ["macos", "linux"]);
+    for want in [
+        "seq 300",
+        "ulimit -Sn 256",
+        "hook-shared",
+        "exit=0",
+        "hook-quarantined",
+        "guard unavailable",
+    ] {
+        assert!(t.contains(want), "{want}");
+    }
+    let (j, t) = find("guard can't start");
+    assert_eq!(j.platforms, ["macos", "linux"]);
+    for want in [
+        "seq 300",
+        "ulimit -n 200",
+        "exit=125",
+        "no-hook",
+        "claude: task",
+    ] {
+        assert!(t.contains(want), "{want}");
+    }
+}
+
+fn rows(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+// @spec REL-JOUR-003, DASH-ATT-021
+#[test]
+fn scrollback_step_checks_order_count_and_absence() {
+    let r = rows(&["a 1", "b 2", "a 1", "c 3"]);
+    let ok = |h: &[&str], l: &[&str]| journeys::scrollback_check(&r, &rows(h), &rows(l));
+    assert_eq!(
+        ok(&["a 1", "c 3"], &[]),
+        Err("\"a 1\" is in the scrollback 2 times, not 1".into())
+    );
+    assert_eq!(ok(&["a 1", "b 2", "a 1", "c 3"], &[]), Ok(()));
+    assert_eq!(ok(&["b 2", "c 3"], &["zzz"]), Ok(()));
+    assert_eq!(
+        ok(&["c 3", "b 2"], &[]),
+        Err("\"b 2\" is out of order in the scrollback".into())
+    );
+    assert_eq!(
+        ok(&["d 4"], &[]),
+        Err("the scrollback lacks \"d 4\"".into())
+    );
+    assert_eq!(ok(&[], &["b"]), Err("the scrollback shows \"b\"".into()));
+    // Listed twice, there three times: the count is exact.
+    let r3 = rows(&["a 1", "a 1", "a 1"]);
+    assert_eq!(
+        journeys::scrollback_check(&r3, &rows(&["a 1", "a 1"]), &[]),
+        Err("\"a 1\" is in the scrollback 3 times, not 2".to_string())
+    );
+    // A text matches any row containing it: journeys use fixed-width numbers ("0001") so
+    // that one line's text is never part of another's.
+    assert_eq!(
+        journeys::scrollback_check(
+            &rows(&["line 0001", "line 00010"]),
+            &rows(&["line 0001"]),
+            &[]
+        ),
+        Err("\"line 0001\" is in the scrollback 2 times, not 1".to_string())
+    );
+    assert_eq!(
+        ok(&["a 1", "a 1", "a 1"], &[]),
+        // Listed three times, there twice: no row is left below the second for the third.
+        Err("\"a 1\" is out of order in the scrollback".to_string())
+    );
+}
+
+// @spec REL-JOUR-003, DASH-ATT-021
+#[test]
+fn scrollback_step_parses() {
+    let j = journeys::parse(
+        r#"
+[[journey]]
+name = "s"
+platforms = ["linux"]
+steps = [
+  { run = "true" },
+  { scrollback = ["x", "y"], scrollback_lacks = "z", timeout = 3 },
+  { scrollback_lacks = ["w"] },
+]
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        j[0].steps[1],
+        Step::Scrollback {
+            has: rows(&["x", "y"]),
+            lacks: rows(&["z"]),
+            timeout: Duration::from_secs(3)
+        }
+    );
+    assert!(
+        matches!(&j[0].steps[2], Step::Scrollback { has, lacks, .. } if has.is_empty() && lacks == &rows(&["w"]))
+    );
+}
+
+// @spec REL-JOUR-003, DASH-ATT-021
+#[test]
+fn scrollback_is_what_a_terminal_keeps_above_its_screen() {
+    // A real pty: 30 lines into a 10-row terminal keep the first 21 above the screen (the
+    // shell's last newline moves the cursor to a fresh row).
+    let mut t = Term::spawn(
+        &me(),
+        &[],
+        "i=1; while [ $i -le 30 ]; do echo row$i; i=$((i+1)); done",
+        40,
+        10,
+    )
+    .unwrap();
+    t.wait(Duration::from_secs(10)).unwrap();
+    let s = t.scrollback();
+    assert_eq!(s.first().map(String::as_str), Some("row1"));
+    assert_eq!(
+        s.iter().filter(|r| r.starts_with("row")).count(),
+        21,
+        "{s:?}"
+    );
+    assert_eq!(s.last().map(String::as_str), Some("row21"));
+}
+
+// @spec REL-JOUR-003, DASH-ATT-021
+#[test]
+fn shows_reads_the_screen_a_terminal_draws() {
+    // Drawn by cursor moves (as a diff redraw does): the stream never holds the words in one
+    // piece, the screen does.
+    let mut t = Term::spawn(
+        &me(),
+        &[],
+        "printf 'abc   ghi\\r\\n'; printf '\\033[1;4Hdef'; sleep 1",
+        40,
+        5,
+    )
+    .unwrap();
+    t.wait(Duration::from_secs(10)).unwrap();
+    assert_eq!(t.visible()[0], "abcdefghi");
+    assert!(!t.screen().contains("abcdefghi"));
+    let j = journeys::parse("[[journey]]\nname = \"s\"\nplatforms = [\"linux\"]\nsteps = [{ run = \"true\" }, { shows = \"x\", timeout = 2 }]\n").unwrap();
+    assert_eq!(
+        j[0].steps[1],
+        Step::Shows {
+            text: "x".into(),
+            timeout: Duration::from_secs(2)
+        }
+    );
 }

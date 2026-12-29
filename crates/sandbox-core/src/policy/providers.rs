@@ -124,6 +124,7 @@ impl PolicyProvider for ProjectFileProvider {
         };
         let mut l = parse_layer(&f.bytes, LayerKind::Project, src)?;
         l.kind = Some(LayerKind::Project);
+        l.sha256 = Some(f.sha256);
         Ok(vec![l])
     }
 }

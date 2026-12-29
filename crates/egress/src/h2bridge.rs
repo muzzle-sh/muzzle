@@ -221,9 +221,60 @@ pub(crate) struct ConnInfo {
     pub chained: bool,
 }
 
+/// Opens a new upstream connection (blocking), or `None`.
+pub(crate) type Redial = Box<dyn Fn() -> Option<Handover> + Send + Sync>;
+
+/// The upstream HTTP/2 connection the streams share, replaced at most once per stream when it
+/// died before that stream was sent (EGR-DST-008).
+struct UpState {
+    /// The current sender and its generation; `None` if there was never an upstream.
+    cur: tokio::sync::Mutex<(u64, Option<h2::client::SendRequest<Bytes>>)>,
+    redial: Arc<Redial>,
+}
+
+impl UpState {
+    async fn current(&self) -> (u64, Option<h2::client::SendRequest<Bytes>>) {
+        self.cur.lock().await.clone()
+    }
+
+    /// A sender on a live connection replacing generation `seen`: another stream's new
+    /// connection if one has replaced it since, else a new one.
+    async fn replace(&self, seen: u64) -> Option<h2::client::SendRequest<Bytes>> {
+        let mut g = self.cur.lock().await;
+        if g.0 != seen {
+            return g.1.clone();
+        }
+        let redial = self.redial.clone();
+        let h = tokio::task::spawn_blocking(move || redial()).await.ok()??;
+        let send = handshake(h).await;
+        *g = (seen + 1, send.clone());
+        send
+    }
+}
+
+/// The client handshake on an upstream connection, with push disabled (EGR-TLS-006).
+async fn handshake(u: Handover) -> Option<h2::client::SendRequest<Bytes>> {
+    let u = u.into_async().ok()?;
+    let (send, conn) = h2::client::Builder::new()
+        .enable_push(false)
+        .handshake::<_, Bytes>(u)
+        .await
+        .ok()?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    Some(send)
+}
+
 /// Run the HTTP/2 bridge until the client connection ends (EGR-H2-001, EGR-H2-002).
 // @spec EGR-H2-001, EGR-H2-002, EGR-H2-008, EGR-TLS-006
-pub(crate) fn run(sh: &Arc<Shared>, client: Handover, upstream: Option<Handover>, info: ConnInfo) {
+pub(crate) fn run(
+    sh: &Arc<Shared>,
+    client: Handover,
+    upstream: Option<Handover>,
+    info: ConnInfo,
+    redial: Redial,
+) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -236,24 +287,19 @@ pub(crate) fn run(sh: &Arc<Shared>, client: Handover, upstream: Option<Handover>
         let Ok(client) = client.into_async() else {
             return;
         };
-        let upstream = upstream.and_then(|u| u.into_async().ok());
         // Upstream first: its SETTINGS disable push (EGR-TLS-006).
+        let had = upstream.is_some();
         let up = match upstream {
-            Some(u) => match h2::client::Builder::new()
-                .enable_push(false)
-                .handshake::<_, Bytes>(u)
-                .await
-            {
-                Ok((send, conn)) => {
-                    tokio::spawn(async move {
-                        let _ = conn.await;
-                    });
-                    Some(send)
-                }
-                Err(_) => None,
-            },
+            Some(u) => handshake(u).await,
             None => None,
         };
+        // No upstream from the start: the CONNECT's dial failed, and every stream gets `502`.
+        let up = had.then(|| {
+            Arc::new(UpState {
+                cur: tokio::sync::Mutex::new((0, up)),
+                redial: Arc::new(redial),
+            })
+        });
         let Ok(mut server) = h2::server::Builder::new()
             .max_concurrent_streams(MAX_CONCURRENT_STREAMS)
             .max_header_list_size(MAX_HEADER_LIST_SIZE)
@@ -270,15 +316,23 @@ pub(crate) fn run(sh: &Arc<Shared>, client: Handover, upstream: Option<Handover>
 }
 
 /// A refusal on one stream, with the HTTP/1.1 status, reason header and body convention
-/// (EGR-H2-007): a one-line body only on 403, 421 and 503.
-fn refuse(respond: &mut h2::server::SendResponse<Bytes>, status: u16, reason: &str, text: &str) {
+/// (EGR-H2-007): a one-line body only on 403, 421 and 503, as JSON when `json` (EGR-REQ-011).
+// @spec EGR-H2-007, EGR-REQ-011
+fn refuse(
+    respond: &mut h2::server::SendResponse<Bytes>,
+    status: u16,
+    reason: &str,
+    text: &str,
+    json: bool,
+) {
     let body = matches!(status, 403 | 421 | 503) && !text.is_empty();
+    let (ct, text) = crate::http1::denial_body(text, json);
     let mut r = http::Response::builder()
         .status(status)
         .header("x-muzzle-denied", reason);
     if body {
         r = r
-            .header("content-type", "text/plain; charset=utf-8")
+            .header("content-type", ct)
             .header("content-length", text.len().to_string());
     }
     let Ok(r) = r.body(()) else { return };
@@ -341,11 +395,15 @@ async fn stream(
     sh: Arc<Shared>,
     req: http::Request<RecvStream>,
     mut respond: h2::server::SendResponse<Bytes>,
-    up: Option<h2::client::SendRequest<Bytes>>,
+    up: Option<Arc<UpState>>,
     info: ConnInfo,
 ) {
     let hs = info.host.as_str();
     let (parts, mut body) = req.into_parts();
+    let json = crate::http1::wants_json(
+        parts.headers.get_all("accept").iter().map(|v| v.as_bytes()),
+        &hs,
+    );
     let method = parts.method.as_str().to_string();
     let raw_target = parts
         .uri
@@ -375,7 +433,7 @@ async fn stream(
                 "muzzle: this connection is for {}",
                 hostport(&hs, info.port)
             );
-            refuse(&mut respond, status, reason, &text);
+            refuse(&mut respond, status, reason, &text, json);
             return;
         }
     };
@@ -386,6 +444,7 @@ async fn stream(
             503,
             "audit_degraded",
             "muzzle: the session audit log is degraded; network access is suspended",
+            json,
         );
         return;
     }
@@ -451,9 +510,9 @@ async fn stream(
     };
     // The pipeline may wait for the developer: off the connection's thread (EGR-H2-006).
     let sh2 = sh.clone();
-    let Ok((req, verdict)) = tokio::task::spawn_blocking(move || {
-        let v = sh2.hooks.request(&mut req, Transport::VerifiedTls);
-        (req, v)
+    let Ok((req, verdict, observer, ref_actions)) = tokio::task::spawn_blocking(move || {
+        let (v, o, a) = sh2.hooks.request_refs(&mut req, Transport::VerifiedTls);
+        (req, v, o, a)
     })
     .await
     else {
@@ -466,7 +525,14 @@ async fn stream(
             // A refused git push answers in git's protocol, so git shows why (EGR-GIT-004).
             let method = req.method.clone();
             if let Some(result) = req.body_prefix.as_ref().and_then(|p| {
-                crate::git::push_rejection(&method, &req.target, &p.bytes, &text, &reason)
+                crate::git::push_rejection_with(
+                    &method,
+                    &req.target,
+                    &p.bytes,
+                    &text,
+                    &reason,
+                    &ref_actions,
+                )
             }) {
                 let r = http::Response::builder()
                     .status(200)
@@ -482,15 +548,15 @@ async fn stream(
                 }
                 return;
             }
-            refuse(&mut respond, 403, &reason, &text);
+            refuse(&mut respond, 403, &reason, &text, json);
             return;
         }
     }
     let upstream_failed = |respond: &mut h2::server::SendResponse<Bytes>| {
         rec(&target, "error", Some("upstream_closed"));
-        refuse(respond, 502, "upstream_closed", "");
+        refuse(respond, 502, "upstream_closed", "", false);
     };
-    let Some(up) = up else {
+    let Some(state) = up else {
         upstream_failed(&mut respond);
         return;
     };
@@ -513,11 +579,30 @@ async fn stream(
         upstream_failed(&mut respond);
         return;
     };
-    let Ok(mut up) = up.ready().await else {
-        upstream_failed(&mut respond);
-        return;
-    };
+    // A connection that died while this stream waited for its decision has had nothing of
+    // this stream sent on it: one new connection (EGR-DST-008). A failure after `send_request`
+    // accepted the stream is never retried (EGR-H2-011).
+    // @spec EGR-DST-008, EGR-H2-011
     let end_now = body_done && early.is_empty();
+    let (seen, cur) = state.current().await;
+    let ready = match cur {
+        Some(u) => u.ready().await.ok(),
+        None => None,
+    };
+    let mut up = match ready {
+        Some(u) => u,
+        None => {
+            let Some(u) = state.replace(seen).await else {
+                upstream_failed(&mut respond);
+                return;
+            };
+            let Ok(u) = u.ready().await else {
+                upstream_failed(&mut respond);
+                return;
+            };
+            u
+        }
+    };
     let Ok((resp, up_body)) = up.send_request(out, end_now) else {
         upstream_failed(&mut respond);
         return;
@@ -540,6 +625,14 @@ async fn stream(
     };
     let (rparts, mut rbody) = resp.into_parts();
     let mut headers = rparts.headers;
+    // GATE reads the host's answer as received, before scrubbing (EGR-RESP-001).
+    let mut feed = observer.map(|o| {
+        let pairs: Vec<(String, Vec<u8>)> = headers
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
+            .collect();
+        crate::observe::Feed::new(o, rparts.status.as_u16(), &pairs)
+    });
     // CRED scrubbing under the HTTP/1.1 plan; DATA frames replace its framing (EGR-H2-010).
     let mut scrubber = sh.hooks.scrubber(&hs);
     let mut decoder = None;
@@ -561,6 +654,7 @@ async fn stream(
                     502,
                     reason,
                     &format!("muzzle: can't scrub the response from {hs}"),
+                    false,
                 );
                 return;
             }
@@ -586,6 +680,9 @@ async fn stream(
         return;
     };
     if end {
+        if let Some(f) = feed.take() {
+            f.end();
+        }
         return;
     }
     while let Some(d) = rbody.data().await {
@@ -594,6 +691,9 @@ async fn stream(
             return;
         };
         let n = d.len();
+        if let Some(f) = feed.as_mut() {
+            f.body(&d);
+        }
         let d = match (decoder.as_mut(), scrubber.as_mut()) {
             (Some(dec), Some(s)) => match dec.push(&d) {
                 Ok(x) => Bytes::from(s(&x)),
@@ -609,6 +709,9 @@ async fn stream(
         }
         // Upstream capacity only once the client has taken the bytes (EGR-H2-009).
         let _ = rbody.flow_control().release_capacity(n);
+    }
+    if let Some(f) = feed.take() {
+        f.end();
     }
     let mut tail = Vec::new();
     if let (Some(dec), Some(s)) = (decoder.as_mut(), scrubber.as_mut()) {

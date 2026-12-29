@@ -1204,6 +1204,8 @@ fn concurrent_index_appends_never_interleave() {
                         end: SystemTime::UNIX_EPOCH + Duration::from_secs(2),
                         status: SealStatus::Sealed,
                         final_hash: [t ^ n; 32],
+                        name: String::new(),
+                        desc: String::new(),
                     };
                     append_index(&dir, &e).unwrap();
                 }
@@ -1232,4 +1234,84 @@ fn relax() -> u32 {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)
+}
+
+// ------------------------------------------------------------------ DASH-NAME-005
+
+// @spec DASH-NAME-005, AUD-ANCHOR-002
+#[test]
+fn index_entry_carries_the_final_name_and_description() {
+    let (_t, dir) = sessions_dir();
+    let (w, h) = AuditWriter::start(config(&dir), vec![], header()).unwrap();
+    h.set_name("shortlink", "");
+    h.set_name("api", "fixes the api");
+    w.seal(end(1));
+    let idx = read_index(&dir).unwrap();
+    assert_eq!(idx[0].name, "api", "the last name set wins");
+    assert_eq!(idx[0].desc, "fixes the api");
+    let raw = std::fs::read_to_string(dir.join("index.jsonl")).unwrap();
+    let v: Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+    assert_eq!(v["name"], "api");
+    assert_eq!(v["desc"], "fixes the api");
+}
+
+#[test]
+fn index_entry_of_an_aborted_session_carries_its_name() {
+    let (_t, dir) = sessions_dir();
+    let (w, h) = AuditWriter::start(config(&dir), vec![], header()).unwrap();
+    h.set_name("gitops", "ci edits");
+    w.seal(sandbox_core::audit::events::session_abort(
+        1,
+        sandbox_core::audit::events::AbortReason::PolicyUntrusted,
+        "refused",
+    ));
+    let idx = read_index(&dir).unwrap();
+    assert_eq!(idx[0].status, SealStatus::Aborted);
+    assert_eq!(
+        (idx[0].name.as_str(), idx[0].desc.as_str()),
+        ("gitops", "ci edits")
+    );
+}
+
+#[test]
+fn index_entry_name_set_just_before_the_seal_is_kept() {
+    // set_name travels with the event queue: a rename right before the seal still lands.
+    for _ in 0..20 {
+        let (_t, dir) = sessions_dir();
+        let (w, h) = AuditWriter::start(config(&dir), vec![], header()).unwrap();
+        h.set_name("late", "x");
+        w.seal(end(1));
+        assert_eq!(read_index(&dir).unwrap()[0].name, "late");
+    }
+}
+
+#[test]
+fn index_entries_written_before_names_existed_still_read() {
+    let (_t, dir) = sessions_dir();
+    let old = format!(
+        "{{\"end\":\"2026-01-01T00:00:02Z\",\"final_hash\":\"{}\",\"session_id\":\"OLD\",\"start\":\"2026-01-01T00:00:01Z\",\"status\":\"sealed\"}}\n",
+        "ab".repeat(32)
+    );
+    std::fs::write(dir.join("index.jsonl"), old).unwrap();
+    let idx = read_index(&dir).unwrap();
+    assert_eq!(idx.len(), 1);
+    assert_eq!(idx[0].session_id, "OLD");
+    assert_eq!((idx[0].name.as_str(), idx[0].desc.as_str()), ("", ""));
+}
+
+#[test]
+fn index_entry_round_trips_escaped_names() {
+    use sandbox_core::audit::store::{IndexEntry, append_index};
+    let (_t, dir) = sessions_dir();
+    let e = IndexEntry {
+        session_id: "S".into(),
+        start: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+        end: SystemTime::UNIX_EPOCH + Duration::from_secs(2),
+        status: SealStatus::Sealed,
+        final_hash: [1; 32],
+        name: "a\\u{202e}b \"quoted\"".into(),
+        desc: "line\\u{a}two".into(),
+    };
+    append_index(&dir, &e).unwrap();
+    assert_eq!(read_index(&dir).unwrap(), vec![e]);
 }

@@ -57,11 +57,25 @@ pub trait Loopback: Send + Sync {
     fn listed(&self, port: u16) -> bool;
     /// A session process is listening on the port right now (LNX-NET-009, MAC-NET-006).
     fn session_listened(&self, port: u16) -> bool;
+    /// The client end of a proxy connection from `peer` to the proxy at `proxy` is held by a
+    /// process inside the session's sandbox right now (MAC-NET-008). Asked for a request with
+    /// no credentials (EGR-AUTH-007); Linux answers from published peer ports instead.
+    fn peer_in_session(&self, peer: SocketAddr, proxy: SocketAddr) -> bool {
+        let _ = (peer, proxy);
+        false
+    }
 }
 
 /// Rewrites intercepted response bytes (CRED's scrubber). Called with an empty slice at the end
 /// of the body to flush what it holds back.
 pub type Scrubber = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
+
+/// A verdict, an observer for the answer, and `(ref, action)` pairs for a refused push.
+pub type Decided = (
+    Verdict,
+    Option<Box<dyn crate::observe::ResponseObserver>>,
+    Vec<(String, String)>,
+);
 
 /// GATE, CRED and AUD, as the proxy sees them.
 pub trait ProxyHooks: Send + Sync {
@@ -78,6 +92,20 @@ pub trait ProxyHooks: Send + Sync {
     /// GATE evaluation, with CRED's checks and substitution (intercepted and forward requests).
     /// May edit `req`'s headers. CRED substitutes only on `Transport::VerifiedTls`.
     fn request(&self, req: &mut Request, transport: Transport) -> Verdict;
+    /// `request`, plus an observer for the host's answer when GATE wants one (EGR-RESP-001).
+    fn request_observed(
+        &self,
+        req: &mut Request,
+        transport: Transport,
+    ) -> (Verdict, Option<Box<dyn crate::observe::ResponseObserver>>) {
+        (self.request(req, transport), None)
+    }
+    /// `request_observed`, plus the action each refused ref's `ng` line names when it isn't
+    /// the one its ref update implies (GATE-MSG-003).
+    fn request_refs(&self, req: &mut Request, transport: Transport) -> Decided {
+        let (v, o) = self.request_observed(req, transport);
+        (v, o, vec![])
+    }
     /// A response scrubber for intercepted responses from `host` (decoded body bytes).
     fn scrubber(&self, host: &str) -> Option<Scrubber> {
         let _ = host;
@@ -202,6 +230,7 @@ fn loopback_refusal(hs: &str, port: u16) -> Refusal {
 }
 
 /// How a destination is reached.
+#[derive(Clone)]
 struct Route {
     /// The checked addresses; `None` when chaining by hostname.
     addrs: Option<Vec<IpAddr>>,
@@ -261,14 +290,15 @@ fn error_response(r: &Refusal, close: bool) -> Vec<u8> {
     if close {
         extra.push(("Connection", "close"));
     }
-    // Denials explain themselves in one line (EGR-REQ-008); protocol errors carry the reason
-    // in the header only.
-    let body = if matches!(r.status, 403 | 421 | 503) {
-        format!("{}\n", r.body.trim_end())
+    // Denials explain themselves in one line (EGR-REQ-008), as JSON to clients that read only
+    // JSON (EGR-REQ-011); protocol errors carry the reason in the header only.
+    // @spec EGR-REQ-008, EGR-REQ-011
+    if matches!(r.status, 403 | 421 | 503) {
+        let (ct, body) = http1::denial_body(&format!("{}\n", r.body.trim_end()), JSON_BODY.get());
+        http1::response_typed(r.status, ct, &extra, &body)
     } else {
-        String::new()
-    };
-    http1::response(r.status, &extra, &body)
+        http1::response(r.status, &extra, "")
+    }
 }
 
 impl Shared {
@@ -288,6 +318,11 @@ impl Shared {
         if let Some(reason) = reason {
             ev.data
                 .insert("reason".into(), Value::String(reason.into()));
+        }
+        // The proxy-level request of a connection served by peer attribution (EGR-AUTH-007).
+        if CLIENT_PEER.get() && (r.method == "CONNECT" || r.mode == "forward") {
+            ev.data
+                .insert("client".into(), Value::String("peer".into()));
         }
         self.hooks.audit(ev);
     }
@@ -539,6 +574,7 @@ impl Shared {
             )?
         };
         let _ = s.set_nodelay(true);
+        keepalive(&s);
         Ok(s)
     }
 
@@ -1302,6 +1338,24 @@ fn accept_loop(sh: Arc<Shared>, l: TcpListener, wake: OwnedFd) {
     }
 }
 
+thread_local! {
+    /// The request this connection thread is serving was let in by peer attribution, not the
+    /// token (EGR-AUTH-007). Each proxy connection is served on its own thread.
+    static CLIENT_PEER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The request this connection thread is serving wants denial bodies as JSON
+    /// (EGR-REQ-011). Set once its head and host are known; a `CONNECT` leaves it unset.
+    static JSON_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Record whether the request being served wants JSON denial bodies (EGR-REQ-011).
+fn set_json_body(headers: &[(String, Vec<u8>)], host: &str) {
+    let accept = headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("accept"))
+        .map(|(_, v)| v.as_slice());
+    JSON_BODY.set(http1::wants_json(accept, host));
+}
+
 const NO_HOST: Rec<'static> = Rec {
     method: "",
     scheme: "",
@@ -1323,9 +1377,67 @@ fn handle(sh: &Arc<Shared>, id: u64, mut c: TcpStream, peer: SocketAddr) {
     }
     let mut buf = Vec::new();
     let mut up: Option<UpConn> = None;
-    serve_client(sh, id, &mut c, &mut buf, &mut up);
+    serve_client(sh, id, &mut c, &mut buf, &mut up, peer);
     drop(up);
+    CLIENT_PEER.set(false);
     close_gracefully(&c);
+}
+
+/// Whether the client end of the connection from `peer` is a process inside the session's
+/// sandbox (EGR-AUTH-007). On Linux every connection served got past EGR-AUTH-005's
+/// published-peer-port check, which only the session's sandboxed processes pass.
+fn peer_in_session(sh: &Shared, peer: SocketAddr, proxy: Option<SocketAddr>) -> bool {
+    if sh.peer_ports.is_some() {
+        return true;
+    }
+    match (&sh.loopback, proxy) {
+        (Some(l), Some(proxy)) => l.peer_in_session(peer, proxy),
+        _ => false,
+    }
+}
+
+/// The record of a challenged request: its destination when the target parses (EGR-AUTH-002).
+fn challenge_record(sh: &Shared, head: &Head) {
+    let rec0 = Rec {
+        method: &head.method,
+        ..NO_HOST
+    };
+    match http1::parse_target(&head.method, &head.target) {
+        Ok(http1::Target::Connect { host, port }) => match normalize(&host) {
+            Ok(h) => sh.record(
+                &Rec {
+                    scheme: "https",
+                    host: &h.as_str(),
+                    port,
+                    ..rec0
+                },
+                "challenge",
+                Some("proxy_auth_required"),
+            ),
+            Err(_) => sh.record(&rec0, "challenge", Some("proxy_auth_required")),
+        },
+        Ok(http1::Target::Absolute {
+            https,
+            host,
+            port,
+            path,
+            ..
+        }) => match normalize(&host) {
+            Ok(h) => sh.record(
+                &Rec {
+                    scheme: if https { "https" } else { "http" },
+                    host: &h.as_str(),
+                    port,
+                    target: &path,
+                    ..rec0
+                },
+                "challenge",
+                Some("proxy_auth_required"),
+            ),
+            Err(_) => sh.record(&rec0, "challenge", Some("proxy_auth_required")),
+        },
+        Err(_) => sh.record(&rec0, "challenge", Some("proxy_auth_required")),
+    }
 }
 
 fn serve_client(
@@ -1334,9 +1446,15 @@ fn serve_client(
     c: &mut TcpStream,
     buf: &mut Vec<u8>,
     up: &mut Option<UpConn>,
+    peer: SocketAddr,
 ) {
+    let proxy = c.local_addr().ok();
     let mut c = c;
+    // The peer attribution answer, asked at most once per connection (EGR-AUTH-007).
+    let mut attributed: Option<bool> = None;
     loop {
+        CLIENT_PEER.set(false);
+        JSON_BODY.set(false);
         let (head, framing, used) = match read_head(&mut c, buf, http1::parse_request) {
             Ok(Some(h)) => h,
             Ok(None) => return,
@@ -1354,9 +1472,37 @@ fn serve_client(
             method: &head.method,
             ..NO_HOST
         };
-        match sh.token.check(header(&head.headers, "proxy-authorization")) {
+        let creds = crate::auth::credentials(
+            &head.method,
+            header(&head.headers, "proxy-authorization"),
+            header(&head.headers, "authorization"),
+        );
+        let mut auth = sh.token.check(creds);
+        // No credentials: served if the peer is the session's, asked at most once per
+        // connection; a no counts as a failure, and past the limit there is no lookup and no
+        // response (EGR-AUTH-007, EGR-AUTH-008).
+        // @spec EGR-AUTH-007, EGR-AUTH-008
+        if auth == AuthResult::Missing {
+            if attributed.is_none() {
+                if lock(&sh.limiter).limited(Instant::now()) {
+                    return;
+                }
+                let yes = peer_in_session(sh, peer, proxy);
+                if !yes {
+                    lock(&sh.limiter).fail(Instant::now());
+                }
+                attributed = Some(yes);
+            }
+            if attributed == Some(true) {
+                CLIENT_PEER.set(true);
+                auth = AuthResult::Ok;
+            }
+        }
+        match auth {
             AuthResult::Ok => {}
             AuthResult::Missing => {
+                // Recorded, so a client that gives up here leaves a trace (EGR-AUTH-002).
+                challenge_record(sh, &head);
                 let _ = c.write_all(&http1::response(
                     407,
                     &[("Proxy-Authenticate", "Basic realm=\"muzzle\"")],
@@ -1690,7 +1836,24 @@ fn intercept(
             port,
             chained,
         };
-        h2bridge::run(sh, client, upstream, info);
+        // A new upstream connection under the same checks, for a stream whose upstream died
+        // while it waited (EGR-DST-008); only an HTTP/2 one will do.
+        let redial: h2bridge::Redial = {
+            let (sh, host, route) = (sh.clone(), host.clone(), route.clone());
+            Box::new(move || {
+                let s = sh.dial(&host, port, &route, true).ok()?;
+                if !sh.add_stream(id, &s) {
+                    return None;
+                }
+                let t = sh.tls_upstream(s, &host, &[b"h2".to_vec()]).ok()?;
+                if t.conn.alpn_protocol() != Some(b"h2") {
+                    return None;
+                }
+                let (uconn, usock) = t.into_parts();
+                Some(h2bridge::Handover::new(uconn, usock, vec![]))
+            })
+        };
+        h2bridge::run(sh, client, upstream, info, redial);
         return;
     }
     let ctx = Ctx {
@@ -1715,6 +1878,7 @@ fn intercept(
             }
         };
         buf.drain(..used);
+        set_json_body(&head.headers, &hs);
         let r = Rec {
             method: &head.method,
             target: &head.target,
@@ -1752,9 +1916,8 @@ fn intercept(
             ));
             return;
         }
-        // Reconnect when the previous response closed the upstream connection.
-        if upstream.as_ref().is_err_and(|e| e.reason == "reconnect") {
-            upstream = sh.dial(host, port, route, true).and_then(|s| {
+        let connect = || {
+            sh.dial(host, port, route, true).and_then(|s| {
                 if !sh.add_stream(id, &s) {
                     return Err(refusal(503, "closed", String::new()));
                 }
@@ -1763,7 +1926,11 @@ fn intercept(
                     buf: vec![],
                     key: (true, hs.clone(), port),
                 })
-            });
+            })
+        };
+        // Reconnect when the previous response closed the upstream connection.
+        if upstream.as_ref().is_err_and(|e| e.reason == "reconnect") {
+            upstream = connect();
         }
         let u = match &mut upstream {
             Ok(u) => u,
@@ -1775,7 +1942,7 @@ fn intercept(
         };
         let target = head.target.clone();
         match exchange(
-            sh, &mut t, &mut buf, head, framing, u, &ctx, chained, &target, None,
+            sh, &mut t, &mut buf, head, framing, u, &ctx, chained, &target, None, &connect,
         ) {
             Next::Continue => {}
             Next::UpstreamClosed => upstream = Err(refusal(502, "reconnect", String::new())),
@@ -1830,6 +1997,7 @@ fn forward(
         return false;
     };
     let hs = host.as_str();
+    set_json_body(&head.headers, &hs);
     let scheme = if https { "https" } else { "http" };
     let via = sh.upstream.for_dest(&hs, port, https).is_some();
     let rec = Rec {
@@ -1869,28 +2037,29 @@ fn forward(
         Err(r) => return deny(c, &r, "deny"),
     };
     let key = (https, hs.clone(), port);
-    if up.as_ref().is_none_or(|u| u.key != key) {
-        *up = None;
-        let s = match sh.dial(&host, port, &route, https) {
-            Ok(s) => s,
-            Err(r) => return deny(c, &r, "error"),
-        };
+    let connect = || -> Result<UpConn, Refusal> {
+        let s = sh.dial(&host, port, &route, https)?;
         if !sh.add_stream(id, &s) {
-            return false;
+            return Err(refusal(503, "closed", String::new()));
         }
         let io = if https {
-            match sh.tls_upstream(s, &host, &[b"http/1.1".to_vec()]) {
-                Ok(t) => Up::Tls(t),
-                Err(r) => return deny(c, &r, "error"),
-            }
+            Up::Tls(sh.tls_upstream(s, &host, &[b"http/1.1".to_vec()])?)
         } else {
             Up::Plain(s)
         };
-        *up = Some(UpConn {
+        Ok(UpConn {
             io,
             buf: vec![],
-            key,
-        });
+            key: key.clone(),
+        })
+    };
+    if up.as_ref().is_none_or(|u| u.key != key) {
+        *up = None;
+        match connect() {
+            Ok(u) => *up = Some(u),
+            Err(r) if r.reason == "closed" => return false,
+            Err(r) => return deny(c, &r, "error"),
+        }
     }
     let u = up.as_mut().expect("connected above");
     // Plain HTTP through the corporate proxy keeps the absolute form and adds its credentials.
@@ -1925,6 +2094,7 @@ fn forward(
         route.via.is_some(),
         path,
         extra,
+        &connect,
     ) {
         Next::Continue => true,
         Next::UpstreamClosed => {
@@ -2027,6 +2197,7 @@ fn exchange(
     chained: bool,
     target: &str,
     proxy_form: Option<(String, Vec<u8>, String)>,
+    redial: &dyn Fn() -> Result<UpConn, Refusal>,
 ) -> Next {
     let hs = ctx.host.as_str();
     let scheme = if ctx.https { "https" } else { "http" };
@@ -2119,13 +2290,21 @@ fn exchange(
             .collect(),
         body_prefix: prefix,
     };
-    match sh.hooks.request(&mut req, ctx.transport) {
+    let (verdict, observer, ref_actions) = sh.hooks.request_refs(&mut req, ctx.transport);
+    match verdict {
         Verdict::Allow(_) => sh.record(&rec, "allow", None),
         Verdict::Deny { reason, body: text } => {
             sh.record(&rec, "deny", Some(&reason));
             // A refused git push answers in git's protocol, so git shows why (EGR-GIT-004).
             if let Some(result) = req.body_prefix.as_ref().and_then(|p| {
-                crate::git::push_rejection(&req.method, &req.target, &p.bytes, &text, &reason)
+                crate::git::push_rejection_with(
+                    &req.method,
+                    &req.target,
+                    &p.bytes,
+                    &text,
+                    &reason,
+                    &ref_actions,
+                )
             }) {
                 // Read the rest of the pack first, so git isn't cut off mid-upload.
                 let mut drained = 0usize;
@@ -2199,6 +2378,16 @@ fn exchange(
         ));
         Next::Close
     };
+    // The upstream closed while the request waited (for a decision, or idle between
+    // requests): nothing was sent on it, so one new connection is safe (EGR-DST-008). Once a
+    // byte is sent, a failure is never retried (EGR-DST-009).
+    // @spec EGR-DST-008, EGR-DST-009
+    if up_closed(u) {
+        match redial() {
+            Ok(n) => *u = n,
+            Err(_) => return up_err(c, "upstream_closed"),
+        }
+    }
     if u.io.write_all(&out).is_err() {
         return up_err(c, "upstream_closed");
     }
@@ -2259,6 +2448,8 @@ fn exchange(
         }
         return Next::Upgrade;
     }
+    // GATE reads the host's answer as received, before hygiene and scrubbing (EGR-RESP-001).
+    let mut feed = observer.map(|o| crate::observe::Feed::new(o, rh.status, &rh.headers));
     http1::hygiene(&mut rh.headers, false, false);
     rh.headers.retain(|(k, _)| {
         !k.eq_ignore_ascii_case("transfer-encoding")
@@ -2333,6 +2524,9 @@ fn exchange(
     loop {
         match rbody.next(&mut u.io, &mut u.buf) {
             Ok(Some(d)) => {
+                if let Some(f) = feed.as_mut() {
+                    f.body(&d);
+                }
                 let d = match (decoder.as_mut(), scrubber.as_mut()) {
                     (Some(dec), Some(s)) => match dec.push(&d) {
                         Ok(x) => s(&x),
@@ -2353,6 +2547,9 @@ fn exchange(
                 }
             }
             Ok(None) => {
+                if let Some(f) = feed.take() {
+                    f.end();
+                }
                 let mut tail = Vec::new();
                 if let (Some(dec), Some(s)) = (decoder.as_mut(), scrubber.as_mut()) {
                     match dec.finish() {
@@ -2395,4 +2592,64 @@ fn exchange(
     } else {
         Next::Continue
     }
+}
+
+/// TCP keepalive on an upstream socket: probe after 30 s idle, every 10 s, give up after 3, so a
+/// connection that died while the machine slept or a middlebox dropped it fails in under a
+/// minute instead of hanging (EGR-DST-007). Best effort.
+// @spec EGR-DST-007
+pub fn keepalive(s: &TcpStream) {
+    use std::os::fd::AsRawFd;
+    let fd = s.as_raw_fd();
+    let set = |level: libc::c_int, name: libc::c_int, v: libc::c_int| {
+        // SAFETY: `v` outlives the call; the length matches its type.
+        unsafe {
+            libc::setsockopt(
+                fd,
+                level,
+                name,
+                &v as *const libc::c_int as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+    };
+    #[cfg(target_os = "macos")]
+    let idle = libc::TCP_KEEPALIVE;
+    #[cfg(not(target_os = "macos"))]
+    let idle = libc::TCP_KEEPIDLE;
+    set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
+    set(libc::IPPROTO_TCP, idle, 30);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3);
+}
+
+/// Whether an idle upstream connection has closed: EOF, an error, or anything unsolicited
+/// (a server's farewell `408` or TLS alert) waiting on it. Reads without blocking.
+fn up_closed(u: &mut UpConn) -> bool {
+    if !u.buf.is_empty() {
+        return true;
+    }
+    let tcp = match &u.io {
+        Up::Plain(s) => s,
+        Up::Tls(t) => &t.sock,
+    };
+    if tcp.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut b = [0u8; 1];
+    let closed = match &mut u.io {
+        Up::Plain(s) => {
+            !matches!(s.peek(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        }
+        // Through rustls, so session tickets and other handshake records are consumed, not
+        // mistaken for data.
+        Up::Tls(t) => {
+            !matches!(t.read(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        }
+    };
+    let tcp = match &u.io {
+        Up::Plain(s) => s,
+        Up::Tls(t) => &t.sock,
+    };
+    tcp.set_nonblocking(false).is_err() || closed
 }

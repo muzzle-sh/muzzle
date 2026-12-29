@@ -278,7 +278,10 @@ fn base_015_xcrun_cache_read_only() {
         .iter()
         .position(|x| x.starts_with("(deny") && x.contains("/private/var/folders"))
         .unwrap();
-    let allows: Vec<usize> = (0..f.len()).filter(|&i| f[i].contains(lit)).collect();
+    // The only allow naming it (MAC-FS-010 adds a write deny on the same literal).
+    let allows: Vec<usize> = (0..f.len())
+        .filter(|&i| f[i].starts_with("(allow") && f[i].contains(lit))
+        .collect();
     assert_eq!(allows.len(), 1, "{allows:?}");
     assert!(allows[0] > deny, "allow after the var/folders deny");
     assert_eq!(f[allows[0]], format!("(allow file-read* {lit})"));
@@ -293,7 +296,7 @@ fn base_015_xcrun_cache_read_only() {
     );
 }
 
-// @spec MAC-BASE-009
+// @spec MAC-BASE-009, MAC-BASE-018
 #[test]
 fn base_009_sysctl_allowlist() {
     let (_d, _s, p) = generated();
@@ -314,8 +317,8 @@ fn base_009_sysctl_allowlist() {
     }
     assert_eq!(
         sys[0].matches("(sysctl-name").count(),
-        SYSCTL_NAMES.len() + SYSCTL_PREFIXES.len(),
-        "nothing else"
+        SYSCTL_NAMES.len() + SYSCTL_PREFIXES.len() + 1,
+        "nothing else but MAC-BASE-018's interface-list regex"
     );
 }
 
@@ -746,7 +749,12 @@ fn fs_008_tmp_new_entries_only() {
     ] {
         let t = generate(&spec, &slot(), &host()).text;
         assert!(!t.contains("(literal \"/private/tmp\")"), "{t}");
-        assert!(!t.contains("vnode-type"), "{t}");
+        assert!(
+            !forms(&t)
+                .iter()
+                .any(|x| x.contains("vnode-type") && x.contains("\"/private/tmp\"")),
+            "{t}"
+        );
     }
 }
 
@@ -882,4 +890,280 @@ fn base_016_user_temp_cached_and_revalidated() {
             "rewritten"
         );
     }
+}
+
+// -------------------------------------------------------------------------------------------
+// False-denials batch (2026-12-28): interface list, scheduling priority, the per-user temp dir,
+// system Ruby, power assertions.
+
+const UT: &str = "/private/var/folders/ab/cdef/T";
+const IFLIST_RE: &str = r#"(sysctl-name-regex #"^net\.routetable\.0\.[0-9]+\.(3|6)\.[0-9]+$")"#;
+
+fn ut(rel: &str) -> PathBuf {
+    Path::new(UT).join(rel)
+}
+
+/// A generated profile's forms, with the user temp dir snapshot `existing`.
+fn with_user_temp(existing: Option<Vec<PathBuf>>) -> (tempfile::TempDir, SandboxSpec, Vec<String>) {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = spec_with(&d.path().canonicalize().unwrap());
+    s.user_temp_existing = existing;
+    let f = forms(&generate(&s, &slot(), &host()).text);
+    (d, s, f)
+}
+
+/// The exact snapshot forms MAC-FS-009 prescribes for `T` and its recorded entries.
+fn ut_forms(existing: &[PathBuf]) -> [String; 3] {
+    let t = q(Path::new(UT));
+    [
+        format!("(allow file-read* file-write* process-exec* (subpath {t}))"),
+        format!(
+            "(deny file-read* file-write* process-exec* (with no-log) (literal {t}){})",
+            existing
+                .iter()
+                .map(|p| format!(" (subpath {})", q(p)))
+                .collect::<String>()
+        ),
+        format!(
+            "(deny file-write-create (with no-log) (require-all (subpath {t}) (require-not (vnode-type REGULAR-FILE DIRECTORY))))"
+        ),
+    ]
+}
+
+/// No form grants or seals anything under `T` except xcrun's cache rules.
+fn nothing_under_user_temp(f: &[String]) -> Result<(), String> {
+    for x in f {
+        let about_t = x.contains(&format!("(subpath {})", q(Path::new(UT))))
+            || x.contains(&format!("(literal {})", q(Path::new(UT))));
+        if about_t {
+            return Err(x.clone());
+        }
+    }
+    Ok(())
+}
+
+// The interface-list names, in the one sysctl rule; no other `net.routetable` name anywhere.
+// @spec MAC-BASE-018, MAC-ESC-008
+#[test]
+fn base_018_interface_list_sysctls_only() {
+    let (_d, _s, p) = generated();
+    let f = forms(&p.text);
+    let rt: Vec<_> = f.iter().filter(|x| x.contains("routetable")).collect();
+    assert_eq!(rt.len(), 1, "{rt:?}");
+    assert!(rt[0].starts_with("(allow sysctl-read "), "{}", rt[0]);
+    assert_eq!(rt[0].matches(IFLIST_RE).count(), 1, "{}", rt[0]);
+    assert_eq!(
+        rt[0].matches("routetable").count(),
+        1,
+        "nothing else: {}",
+        rt[0]
+    );
+    assert!(
+        !p.text.contains("(sysctl-name-prefix \"net."),
+        "no net.* prefix"
+    );
+}
+
+// Self only: neither same-sandbox nor any unfiltered allow.
+// @spec MAC-BASE-019, MAC-ESC-008
+#[test]
+fn base_019_system_sched_self_only() {
+    let (_d, _s, p) = generated();
+    let f = forms(&p.text);
+    let sched: Vec<_> = f.iter().filter(|x| x.contains("system-sched")).collect();
+    assert_eq!(sched, vec!["(allow system-sched (target self))"]);
+}
+
+// The snapshot rule, exactly, in order: after the var/folders deny, before the policy grants;
+// xcrun's write deny after the snapshot allow, its read rule after both.
+// @spec MAC-FS-009, MAC-FS-010, MAC-BASE-015
+#[test]
+fn fs_009_user_temp_new_entries_only() {
+    let existing = vec![ut("com.apple.host"), ut("host \"q\" b"), ut("xcrun_db")];
+    let (_d, s, f) = with_user_temp(Some(existing.clone()));
+    let [open, sealed, kinds] = ut_forms(&existing);
+    let at = |want: &str| {
+        let v: Vec<usize> = (0..f.len()).filter(|&i| f[i] == want).collect();
+        assert_eq!(v.len(), 1, "exactly once: {want}\n{f:#?}");
+        v[0]
+    };
+    let (open, sealed, kinds) = (at(&open), at(&sealed), at(&kinds));
+    let folders = f
+        .iter()
+        .position(|x| x.starts_with("(deny") && x.contains("(subpath \"/private/var/folders\")"))
+        .unwrap();
+    let xw = at(&format!(
+        "(deny file-write* (with no-log) (literal {}))",
+        q(&ut("xcrun_db"))
+    ));
+    let xr = at(&format!(
+        "(allow file-read* (literal {}))",
+        q(&ut("xcrun_db"))
+    ));
+    let grant = f
+        .iter()
+        .position(|x| x.starts_with("(allow") && x.contains(q(&s.write[0]).as_str()))
+        .unwrap();
+    assert!(folders < open, "after the var/folders deny");
+    assert!(open < sealed && open < kinds, "denies after the allow");
+    assert!(open < xw, "xcrun's write deny after the allow");
+    assert!(sealed < xr && xw < xr, "xcrun's read rule last");
+    assert!(
+        sealed < grant && kinds < grant,
+        "policy grants still win inside T"
+    );
+    // No snapshot entries: T itself is still unlistable.
+    let (_d2, _s2, f2) = with_user_temp(Some(vec![]));
+    let [o2, s2, k2] = ut_forms(&[]);
+    for w in [&o2, &s2, &k2] {
+        assert!(f2.contains(w), "{w}\n{f2:#?}");
+    }
+}
+
+// Exactly 4096 recorded entries still get the rule; 4097 don't.
+// @spec MAC-FS-009
+#[test]
+fn fs_009_cap_boundary() {
+    let n = |k: usize| (0..k).map(|i| ut(&format!("e{i:05}"))).collect::<Vec<_>>();
+    let (_d, _s, f) = with_user_temp(Some(n(4096)));
+    assert!(f.contains(&ut_forms(&[])[0]), "4096: granted");
+    assert_eq!(
+        f.iter().filter(|x| x.contains(&q(&ut("e04095")))).count(),
+        1,
+        "every entry sealed"
+    );
+    let (_d, _s, f) = with_user_temp(Some(n(4097)));
+    nothing_under_user_temp(&f).expect("4097: sealed");
+}
+
+// When the rule is skipped: no snapshot, no resolved T, or a policy grant covering T.
+// @spec MAC-FS-009
+#[test]
+fn fs_009_skipped_cases() {
+    let existing = Some(vec![ut("a")]);
+    // No snapshot.
+    let (_d, _s, f) = with_user_temp(None);
+    nothing_under_user_temp(&f).expect("no snapshot");
+    // A snapshot of another dir (T re-resolved in between): fail closed.
+    let (_d, _s, f) = with_user_temp(Some(vec![PathBuf::from(
+        "/private/var/folders/zz/other/T/a",
+    )]));
+    nothing_under_user_temp(&f).expect("entries not in T");
+    // T not resolved: nothing under any var/folders path but the base deny.
+    let d = tempfile::tempdir().unwrap();
+    let mut s = spec_with(&d.path().canonicalize().unwrap());
+    s.user_temp_existing = existing.clone();
+    let h = Host {
+        user_temp: None,
+        ..host()
+    };
+    let t = generate(&s, &slot(), &h).text;
+    assert!(!t.contains(UT) && !t.contains("xcrun_db"), "{t}");
+    // A policy grant covering T, as an ancestor, at T, or at `/`: the grant stands alone.
+    for g in ["/", "/private/var/folders", UT] {
+        let mut s2 = s.clone();
+        s2.read.push(g.into());
+        // Generation skips missing grants (MAC-FS-002); T here is fictional, so check only
+        // the grants that exist.
+        if !Path::new(g).exists() {
+            continue;
+        }
+        let f = forms(&generate(&s2, &slot(), &host()).text);
+        assert!(
+            !f.iter().any(|x| x.contains("vnode-type") && x.contains(UT)),
+            "grant {g}: no snapshot rule\n{f:#?}"
+        );
+        assert!(!f.contains(&ut_forms(&[])[0]), "grant {g}");
+    }
+}
+
+// xcrun's cache is never writable, whether or not it existed at the start.
+// @spec MAC-FS-010
+#[test]
+fn fs_010_xcrun_db_write_always_denied() {
+    let deny = format!(
+        "(deny file-write* (with no-log) (literal {}))",
+        q(&ut("xcrun_db"))
+    );
+    for existing in [
+        None,
+        Some(vec![]),
+        Some(vec![ut("xcrun_db")]),
+        Some(vec![ut("other")]),
+    ] {
+        let label = format!("{existing:?}");
+        let (_d, _s, f) = with_user_temp(existing);
+        assert_eq!(
+            f.iter().filter(|x| **x == deny).count(),
+            1,
+            "{label}\n{f:#?}"
+        );
+    }
+    let d = tempfile::tempdir().unwrap();
+    let h = Host {
+        user_temp: None,
+        ..host()
+    };
+    let t = generate(&spec_with(&d.path().canonicalize().unwrap()), &slot(), &h).text;
+    assert!(!t.contains("xcrun_db"), "no T, no rule");
+}
+
+// @spec MAC-FS-011
+#[test]
+fn fs_011_system_ruby_read_and_exec() {
+    let (_d, _s, p) = generated();
+    let f = forms(&p.text);
+    let rb: Vec<_> = f
+        .iter()
+        .filter(|x| x.contains("\"/Library/Ruby\""))
+        .collect();
+    assert_eq!(rb.len(), 1, "{rb:?}");
+    assert!(
+        rb[0].starts_with("(allow file-read* process-exec* "),
+        "{}",
+        rb[0]
+    );
+    assert!(
+        rb[0].contains("(subpath \"/Library/Ruby\")"),
+        "the whole tree: {}",
+        rb[0]
+    );
+    assert!(!p.text.contains("\"/Library\")"), "not /Library itself");
+}
+
+// @spec MAC-ESC-006
+#[test]
+fn esc_006_power_management_never_allowed() {
+    let (_d, _s, p) = generated();
+    assert!(!p.text.contains("PowerManagement"), "{}", p.text);
+    assert!(!MACH_ALLOW.iter().any(|n| n.contains("PowerManagement")));
+}
+
+// @spec MAC-GAP-002
+#[test]
+fn gap_002_readme_documents_temp_residuals() {
+    let readme = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+    let text = std::fs::read_to_string(&readme).unwrap().to_lowercase();
+    let sec = text.find("## security").expect("a Security section");
+    let section = &text[sec..];
+    let section = &section[..section[3..]
+        .find("\n## ")
+        .map(|i| i + 3)
+        .unwrap_or(section.len())];
+    let joined = section.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(joined.contains("/tmp"), "names /tmp");
+    assert!(
+        joined.contains("per-user temp folder"),
+        "names the per-user temp folder"
+    );
+    assert!(joined.contains("guess"), "says the name must be guessable");
+    assert!(
+        joined.contains("when the session started stays sealed")
+            || joined.contains("at session start stays sealed"),
+        "what was there at start stays sealed"
+    );
+    assert!(
+        !joined.contains("per-user temp folder stays sealed"),
+        "no longer claims the per-user temp folder is sealed"
+    );
 }

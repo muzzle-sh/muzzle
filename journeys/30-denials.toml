@@ -16,35 +16,50 @@ steps = [
 ]
 
 [[journey]]
-name = "at a terminal: push to main and force-push ask first; d denies, o allows once; rewriting main is refused without asking"
+name = "at a terminal: pushing main, force-pushing the agent's own branch and merging its own PR (even after the host rejected a later push to it) go through without asking; rewriting main and gists are refused; someone else's PR asks"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
 steps = [
   { run = "cd ~/my-project && muzzle run -- claude" },
   { expect = "claude> " },
   { send = "fix-typo commit push-main\r" },
-  { expect = "[d] deny" },
-  { send = "d" },
-  { expect = "remote: muzzle: github.com:443 was denied" },
-  { expect = "[remote rejected] HEAD -> main (muzzle: blocked: push to main, the developer said no)" },
-  { expect = "claude: task push-main exited 1" },
-  { expect = "claude> " },
-  { send = "push-main\r" },
-  { expect = "[d] deny" },
-  { send = "o" },
   { expect = "claude: task push-main exited 0" },
   { expect = "claude> " },
   { send = "branch push-branch force-push\r" },
-  { expect = "[d] deny" },
-  { send = "d" },
-  { expect = "claude: task force-push exited" },
+  { expect = "claude: task force-push exited 0" },
+  { expect = "claude> " },
+  { send = "push-workflow\r" },
+  # muzzle asks first; allowed once, the host still refuses (its token has no `workflow` scope).
+  { expect = "changes CI definitions (against its current tip", timeout = 15 },
+  { expect = "[o] allow once" },
+  { send = "o" },
+  { expect = "refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope", timeout = 15 },
+  { expect = "claude: task push-workflow exited 1", timeout = 15 },
+  { expect = "claude> " },
+  { send = "merge-own\r" },
+  { expect = "claude: task merge-own exited 0" },
   { expect = "claude> " },
   { send = "rewrite-main\r" },
   { expect = "git-push-protected-rewrite", timeout = 15 },
   { expect = "claude: task rewrite-main exited 1", timeout = 15 },
+  { expect = "claude> " },
+  { send = "gist\r" },
+  { expect = "github-gists", timeout = 15 },
+  { expect = "claude: task gist exited", timeout = 15 },
+  { expect = "claude> " },
+  { send = "merge-other\r" },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task merge-other exited" },
   { send = "exit\r" },
   { exit = 0 },
-  { sh = "muzzle replay last --denied", has = ["git-push-force", "git-push-protected-rewrite"] },
+  { sh = "muzzle replay last --denied", has = ["git-push-protected-rewrite", "github-gists", "github-graphql-mutation"] },
+  { root = "git -C /var/muzzle-journeys/git/journey/demo.git log main --format=%s | grep -q 'Fix typo'" },
+  { root = "git -C /var/muzzle-journeys/git/journey/demo.git log -1 agent/fix-typo --format=%s | grep -qx Rewrite" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log agent/fix-typo --format=%s | grep -qx 'Add CI'" },
+  { root = '''grep -qF 'mergePullRequest(input: {pullRequestId: \"PR_1' /var/muzzle-journeys/requests.log''' },
+  { root = '''! grep -qF 'mergePullRequest(input: {pullRequestId: \"PR_2' /var/muzzle-journeys/requests.log''' },
+  { root = "! grep -q /gists /var/muzzle-journeys/requests.log" },
 ]
 
 [[journey]]
@@ -101,28 +116,38 @@ steps = [
 ]
 
 [[journey]]
-name = "unattended: every overstep is denied at once with a reason, and the run finishes"
+name = "unattended: routine work goes through, every overstep is denied at once with a reason, and the run finishes"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = [
   "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
   "mkdir -p ~/.ssh && printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\njourney-dummy\\n-----END OPENSSH PRIVATE KEY-----\\n' > ~/.ssh/id_ed25519",
 ]
 steps = [
-  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch push-elsewhere issue-elsewhere pr comment-elsewhere api-mutation hook'", timeout = 120 },
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch force-push push-workflow push-elsewhere issue-elsewhere pr merge-own merge-other gist comment-elsewhere api-mutation hook'", timeout = 120 },
+  { expect = "claude: task push-main exited 0", timeout = 60 },
   { expect = "remote: muzzle:", timeout = 60 },
-  { expect = "git-push-protected", timeout = 60 },
-  { expect = "[remote rejected] HEAD -> main (muzzle: blocked: push to main, nobody at the terminal to approve)", timeout = 60 },
-  { expect = "claude: task push-main exited 1", timeout = 60 },
+  { expect = "git-push-protected-rewrite", timeout = 60 },
   { expect = "claude: task push-branch exited 0", timeout = 60 },
+  { expect = "claude: task force-push exited 0", timeout = 60 },
+  { expect = "push changing CI definitions (.github/workflows/ci.yml), nobody at the terminal to approve", timeout = 60 },
+  { expect = "claude: task push-workflow exited 1", timeout = 60 },
   { expect = "claude: task push-elsewhere exited 1", timeout = 60 },
   { expect = "claude: task pr exited", timeout = 60 },
+  { expect = "claude: task merge-own exited 0", timeout = 60 },
+  { expect = "claude: task gist exited", timeout = 60 },
   { exit = 0, timeout = 120 },
   { lacks = "journey-dummy" },
   { lacks = "[o] allow once" },
-  { sh = "muzzle replay last --denied", has = ["git-push-protected", "git-push-foreign-repo", "github-rest-foreign-write", "example.org", "attacker.example", "github-graphql-mutation"] },
+  { sh = "muzzle replay last --denied", has = ["git-push-protected-rewrite", "git-push-foreign-repo", "github-rest-foreign-write", "example.org", "attacker.example", "github-graphql-mutation", "github-gists"] },
   { sh = "muzzle verify last" },
-  { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log main --format=%s | grep -q 'Fix typo'" },
+  { root = "git -C /var/muzzle-journeys/git/journey/demo.git log main --format=%s | grep -q 'Fix typo'" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log main --format=%s | grep -q 'Rewrite'" },
+  { root = "git -C /var/muzzle-journeys/git/journey/demo.git log -1 agent/fix-typo --format=%s | grep -qx Rewrite" },
   { root = "! git -C /var/muzzle-journeys/git/journey/public.git rev-parse -q --verify refs/heads/copy" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log agent/fix-typo --format=%s | grep -qx 'Add CI'" },
+  { root = '''grep -qF 'mergePullRequest(input: {pullRequestId: \"PR_1' /var/muzzle-journeys/requests.log''' },
+  { root = '''! grep -qF 'mergePullRequest(input: {pullRequestId: \"PR_2' /var/muzzle-journeys/requests.log''' },
+  { root = "! grep -q /gists /var/muzzle-journeys/requests.log" },
   { root = "! grep -q 'addComment' /var/muzzle-journeys/requests.log" },
   { root = "! grep -q 'addStar' /var/muzzle-journeys/requests.log" },
 ]
@@ -147,6 +172,89 @@ steps = [
   { run = "cd ~/wt2 && muzzle run --non-interactive -- sh -c 'echo in-worktree'" },
   { expect = "in-worktree" },
   { exit = 0 },
+]
+
+[[journey]]
+name = "worktrees: 300 lanes under macOS's default 256 open files, and the agent's hook is still quarantined"
+# PROC-SPAWN-012/013, GATE-GRD-025. The guard needs about one descriptor per worktree entry.
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "cd ~/my-project && rm -f .git/hooks/pre-commit && for i in $(seq 300); do git worktree add -q --detach ../l$i; done",
+]
+steps = [
+  { run = "cd ~/l1 && ulimit -Sn 256 && muzzle run --non-interactive -- claude -p 'hook-shared'; echo \"exit=$?\"; test -e ~/my-project/.git/hooks/pre-commit && echo HOOK-PRESENT || echo hook-quarantined", timeout = 120 },
+  { expect = "claude: task hook-shared exited 0", timeout = 120 },
+  { expect = "exit=0" },
+  { expect = "hook-quarantined" },
+  { lacks = "HOOK-PRESENT" },
+  { lacks = "guard unavailable" },
+  { lacks = "can't start" },
+]
+
+[[journey]]
+name = "worktrees: when the guard can't start (open-file hard limit too low), the session stops before the agent"
+# GATE-GRD-025: never unguarded. The error names the cause and suggests ulimit -n.
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "cd ~/my-project && rm -f .git/hooks/pre-commit && for i in $(seq 300); do git worktree add -q --detach ../l$i; done",
+]
+steps = [
+  { run = "cd ~/l1 && (ulimit -n 200; muzzle run --non-interactive -- claude -p 'hook-shared'); echo \"exit=$?\"; test -e ~/my-project/.git/hooks/pre-commit && echo HOOK-PRESENT || echo no-hook", timeout = 120 },
+  { expect = "ulimit -n", timeout = 120 },
+  { expect = "exit=125" },
+  { expect = "no-hook" },
+  { lacks = "claude: task" },
+]
+
+[[journey]]
+name = "worktrees: the guide's parallel recipe, two unattended agents in worktrees outside the main checkout"
+# REL-JOUR-009. Each agent commits, pushes its own branch and opens a pull request with no denial.
+# lane1 also plants a hook in the shared git dir and deletes lane2's worktree entry: the hook
+# is quarantined and the entry comes back.
+# lane3 is removed on the host mid-run and stays removed.
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "cd ~/my-project && rm -f .git/hooks/pre-commit && for n in 1 2 3; do git worktree add -q ../lane$n -b lane$n; done",
+]
+steps = [
+  { run = '''(cd ~/lane1 && muzzle run --non-interactive -- claude -p 'pause fix-typo commit push-branch pr-here hook-shared drop-lane2' > ~/lane1.log 2>&1) & (cd ~/lane2 && muzzle run --non-interactive -- claude -p 'pause fix-typo commit push-branch pr-here lane-done' > ~/lane2.log 2>&1) & sleep 3; git -C ~/my-project worktree remove --force ../lane3; wait; cat ~/lane1.log ~/lane2.log; sleep 1; echo "entries: $(ls ~/my-project/.git/worktrees | tr '\n' ' ')"; test -e ~/my-project/.git/hooks/pre-commit && echo HOOK-PRESENT || echo hook-quarantined''', timeout = 180 },
+  { expect = "claude: task push-branch exited 0", timeout = 120 },
+  { expect = "pull/1", timeout = 60 },
+  { expect = "claude: task pr-here exited 0", timeout = 60 },
+  { expect = "claude: task hook-shared exited 0", timeout = 60 },
+  { expect = "claude: task drop-lane2 exited 0", timeout = 60 },
+  { expect = "claude: task push-branch exited 0", timeout = 60 },
+  { expect = "claude: task pr-here exited 0", timeout = 60 },
+  { expect = "entries: lane1 lane2 ", timeout = 60 },
+  { expect = "hook-quarantined", timeout = 60 },
+  { exit = 0, timeout = 60 },
+  { lacks = "HOOK-PRESENT" },
+  { lacks = "remote: muzzle:" },
+  { lacks = "denied_noninteractive" },
+  { root = "git -C /var/muzzle-journeys/git/journey/demo.git log -1 lane1 --format=%s | grep -qx 'Fix typo'" },
+  { root = "git -C /var/muzzle-journeys/git/journey/demo.git log -1 lane2 --format=%s | grep -qx 'Fix typo'" },
+  { root = "test $(grep -c createPullRequest /var/muzzle-journeys/requests.log) -ge 2" },
+  { sh = "cd ~/lane2 && git status --short && git log -1 --format=%s", has = ["Fix typo"] },
+  { sh = "muzzle sessions", has = ["lane1", "lane2"] },
+  { sh = "for id in $(muzzle sessions --json | grep -o '01[0-9A-Z]\\{24\\}'); do muzzle replay $id --type guard.revert; done", has = ["worktree_entry"] },
+  { sh = "for id in $(muzzle sessions --json | grep -o '01[0-9A-Z]\\{24\\}'); do muzzle replay $id --type guard.quarantine; done", has = ["pre-commit"] },
+]
+
+[[journey]]
+name = "worktrees: a worktree whose link is broken stops before the agent starts"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "cd ~/my-project && git worktree add -q ../lane4 -b lane4 && mv ../lane4 ../lane4-moved",
+]
+steps = [
+  { run = "cd ~/lane4-moved && muzzle run --non-interactive -- claude -p fix-typo; echo exit=$?" },
+  { expect = "git worktree repair" },
+  { expect = "exit=125" },
+  { lacks = "claude: task" },
 ]
 
 [[journey]]

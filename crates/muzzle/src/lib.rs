@@ -4,8 +4,13 @@
 //! Every command is a thin call into `sandbox-core` or a component crate; this crate holds no
 //! enforcement or decision logic.
 
+pub mod advertobs;
 pub mod args;
 pub mod cmds;
+pub mod control;
+pub mod dash;
+pub mod dashlink;
+pub mod detach;
 mod dispatch;
 pub mod exit;
 mod ghnodes;
@@ -15,6 +20,8 @@ pub mod interactive;
 pub mod nest;
 pub mod ostore;
 pub mod output;
+pub mod proctree;
+pub mod pushobs;
 pub mod random;
 pub mod run;
 pub mod secret;
@@ -22,6 +29,7 @@ pub mod seed;
 pub mod session;
 pub mod settings;
 pub mod setup;
+pub mod toolchains;
 pub mod trust;
 pub mod version;
 

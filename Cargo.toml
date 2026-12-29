@@ -3,13 +3,21 @@ resolver = "3"
 members = ["crates/sandbox-core", "crates/sandbox-linux", "crates/sandbox-macos", "crates/muzzle-testkit", "crates/egress", "crates/muzzle", "xtask"]
 
 [workspace.package]
-version = "0.1.6"
+version = "0.2.0"
 edition = "2024"
 license = "Apache-2.0"
 repository = "https://github.com/muzzle-sh/muzzle"
 rust-version = "1.99"
 
 # REL-BLD-003. Panics unwind: the unwind guard restores the terminal (PROC-PTY-006).
+# The screen model parses every byte a detached agent writes; unoptimized it is the bottleneck
+# of debug-build tests (DASH-ATT-005).
+[profile.dev.package.vt100]
+opt-level = 3
+
+[profile.dev.package.vte]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "fat"

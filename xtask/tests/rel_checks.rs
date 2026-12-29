@@ -82,8 +82,56 @@ fn results(startup: f64, p99: f64, rss: f64) -> serde_json::Value {
     json!({
         "host": "ref", "setup": {"warm": {"p50_ms": startup, "p95_ms": startup * 2.0}},
         "latency": {"intercept_scrub": {"added_p50_ms": p99 / 2.0, "added_p99_ms": p99}, "tunnel": {"added_p50_ms": 0.01, "added_p99_ms": 0.02}},
-        "idle_rss_mb": rss
+        "idle_rss_mb": rss,
+        "idle": idle(0.2, 8.0)
     })
+}
+
+fn idle(cpu: f64, rss: f64) -> serde_json::Value {
+    json!({
+        "session_cpu_pct": cpu, "session_rss_mb": rss, "detached_cpu_pct": cpu,
+        "detached_rss_mb": rss, "dash_cpu_pct": cpu, "dash_rss_mb": rss * 2.0,
+        "attach_cpu_pct": cpu, "attach_rss_mb": rss, "attached_supervisor_cpu_pct": cpu
+    })
+}
+
+// @spec REL-BENCH-003, DASH-PERF-012, DASH-PERF-013
+#[test]
+fn bench_003_idle_cpu_and_rss_bars() {
+    let with = |i: serde_json::Value| {
+        let mut r = results(0.8, 0.5, 9.0);
+        r["idle"] = i;
+        bench::check(&r, 1.0).unwrap()
+    };
+    assert_eq!(with(idle(0.99, 14.9)), Vec::<String>::new());
+    // Every process's CPU bar is 1 %: at 1.0 all five miss.
+    let m = with(idle(1.0, 8.0));
+    assert_eq!(m.len(), 5, "{m:?}");
+    assert!(
+        m.iter()
+            .any(|l| l == "idle CPU of the dash: 1.000 % (bar < 1.000 %)"),
+        "{m:?}"
+    );
+    // RSS: 15 MB for the detached supervisor and muzzle attach, 30 MB for the dash (2 × 15 here).
+    let m = with(idle(0.2, 15.0));
+    assert_eq!(
+        m,
+        vec![
+            "RSS of a detached supervisor with a full history: 15.000 MB (bar < 15.000 MB)"
+                .to_string(),
+            "RSS of muzzle attach: 15.000 MB (bar < 15.000 MB)".to_string(),
+            "RSS of the dash: 30.000 MB (bar < 30.000 MB)".to_string(),
+        ]
+    );
+    // Relaxed 3× (CI), and a missing measurement is an error, not a pass.
+    let mut r = results(0.8, 0.5, 9.0);
+    r["idle"] = idle(2.9, 8.0);
+    assert!(bench::check(&r, 3.0).unwrap().is_empty());
+    r["idle"].as_object_mut().unwrap().remove("dash_cpu_pct");
+    assert_eq!(
+        bench::check(&r, 1.0),
+        Err("results lack idle.dash_cpu_pct".to_string())
+    );
 }
 
 // @spec REL-BENCH-003
@@ -93,10 +141,15 @@ fn bench_003_bars() {
         bench::check(&results(0.8, 0.5, 9.0), 1.0).unwrap(),
         Vec::<String>::new()
     );
-    let m = bench::check(&results(1.6, 1.2, 16.0), 1.0).unwrap();
+    // The startup bar is 5 ms: 4.9 passes, 5.2 misses.
+    assert_eq!(
+        bench::check(&results(4.9, 0.5, 9.0), 1.0).unwrap(),
+        Vec::<String>::new()
+    );
+    let m = bench::check(&results(5.2, 1.2, 16.0), 1.0).unwrap();
     assert_eq!(m.len(), 3, "{m:?}");
     assert!(
-        bench::check(&results(1.6, 1.2, 16.0), 3.0)
+        bench::check(&results(5.2, 1.2, 16.0), 3.0)
             .unwrap()
             .is_empty(),
         "relaxed 3×"
@@ -107,7 +160,7 @@ fn bench_003_bars() {
     );
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("r.json");
-    std::fs::write(&f, results(1.6, 0.5, 9.0).to_string()).unwrap();
+    std::fs::write(&f, results(5.2, 0.5, 9.0).to_string()).unwrap();
     assert_ne!(
         xtask::run(&["bench-check".into(), f.to_str().unwrap().into()]),
         0
