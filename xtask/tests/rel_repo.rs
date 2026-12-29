@@ -500,7 +500,45 @@ fn ci_004_os_matrices() {
     has_all(
         "ci.yml",
         &ci(),
-        &["macos-15-intel", "macos-15", "macos-26]"],
+        &["macos-15-intel", "\"macos-15\"", "\"macos-26\""],
+    );
+}
+
+// @spec REL-CI-010
+#[test]
+fn ci_010_arm64_macos_runners_behind_the_switch() {
+    // An arm64 macOS runner is named only on a line gated by the MACOS_ARM64 repository variable,
+    // and that line also names the x86_64 runner the job falls back to.
+    for (name, text) in [
+        ("ci.yml", ci()),
+        ("nightly.yml", nightly()),
+        ("release.yml", release()),
+    ] {
+        for (i, line) in text.lines().enumerate() {
+            let code = line.split(" #").next().unwrap_or("");
+            if code.trim_start().starts_with('#') {
+                continue;
+            }
+            let arm = code.replace("macos-15-intel", "").contains("macos-15")
+                || code.contains("macos-26");
+            if arm {
+                // The Nix job falls back to Linux only: Nix ships no x86_64-darwin installer.
+                let fallback =
+                    code.contains("macos-15-intel") || code.contains("|| '[\"ubuntu-24.04\"]'");
+                assert!(
+                    code.contains("vars.MACOS_ARM64 == 'true'") && fallback,
+                    "{name}:{}: arm64 macOS runner without the MACOS_ARM64 switch and an x86_64 fallback: {line}",
+                    i + 1
+                );
+            }
+        }
+    }
+    // The release still builds both slices of the universal binary wherever it runs.
+    let r = release();
+    has_all(
+        "release.yml",
+        &r,
+        &["aarch64-apple-darwin x86_64-apple-darwin", "lipo -create"],
     );
 }
 

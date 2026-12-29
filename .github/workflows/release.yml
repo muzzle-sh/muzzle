@@ -75,7 +75,8 @@ jobs:
   macos:
     needs: guard
     if: always() && (needs.guard.result == 'success' || needs.guard.result == 'skipped')
-    runs-on: macos-15
+    # Builds both slices wherever it runs; arm64 host behind MACOS_ARM64 (REL-CI-010).
+    runs-on: ${{ vars.MACOS_ARM64 == 'true' && 'macos-15' || 'macos-15-intel' }}
     environment: ${{ github.event_name == 'push' && 'release' || '' }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
@@ -271,8 +272,8 @@ jobs:
         include:
           - { runner: ubuntu-24.04, install: true }
           - { runner: ubuntu-22.04, install: true }
-          - { runner: macos-15, install: true }
-          - { runner: macos-26, install: true }
+          - { runner: "${{ vars.MACOS_ARM64 == 'true' && 'macos-15' || 'macos-15-intel' }}", install: true }
+          - { runner: "${{ vars.MACOS_ARM64 == 'true' && 'macos-26' || 'macos-15-intel' }}", install: true }
           # The published .deb and .rpm (REL-CI-007).
           - { runner: ubuntu-24.04, package: deb }
           - { runner: ubuntu-24.04-arm, package: deb }
@@ -308,8 +309,8 @@ jobs:
           - { runner: ubuntu-24.04, archive: muzzle-x86_64-unknown-linux-musl.tar.gz }
           - { runner: ubuntu-22.04, archive: muzzle-x86_64-unknown-linux-musl.tar.gz }
           - { runner: ubuntu-24.04-arm, archive: muzzle-aarch64-unknown-linux-musl.tar.gz }
-          - { runner: macos-26, archive: muzzle-universal2-apple-darwin.tar.gz }
-          - { runner: macos-15, archive: muzzle-universal2-apple-darwin.tar.gz }
+          - { runner: "${{ vars.MACOS_ARM64 == 'true' && 'macos-26' || 'macos-15-intel' }}", archive: muzzle-universal2-apple-darwin.tar.gz }
+          - { runner: "${{ vars.MACOS_ARM64 == 'true' && 'macos-15' || 'macos-15-intel' }}", archive: muzzle-universal2-apple-darwin.tar.gz }
           - { runner: macos-15-intel, archive: muzzle-universal2-apple-darwin.tar.gz }
           # The .deb and .rpm (REL-CI-007).
           - { runner: ubuntu-24.04, package: deb }

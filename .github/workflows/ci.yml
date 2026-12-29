@@ -82,7 +82,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-15, macos-26]
+        # arm64 legs behind the MACOS_ARM64 switch (REL-CI-010).
+        runner: ${{ fromJSON(vars.MACOS_ARM64 == 'true' && '["macos-15-intel", "macos-15", "macos-26"]' || '["macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -92,7 +93,7 @@ jobs:
       - run: target/release/muzzle version
 
   universal2-size:
-    runs-on: macos-15
+    runs-on: ${{ vars.MACOS_ARM64 == 'true' && 'macos-15' || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
@@ -108,7 +109,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-15]
+        runner: ${{ fromJSON(vars.MACOS_ARM64 == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04", "macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -125,7 +126,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-15]
+        runner: ${{ fromJSON(vars.MACOS_ARM64 == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04", "macos-15-intel"]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -161,7 +162,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, macos-15]
+        # Nix ships no x86_64-darwin installer, so the macOS leg needs the arm64 switch (REL-CI-010).
+        runner: ${{ fromJSON(vars.MACOS_ARM64 == 'true' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
